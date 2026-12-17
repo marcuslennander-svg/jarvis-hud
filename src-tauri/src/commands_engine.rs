@@ -36,6 +36,7 @@ pub struct ActionExecutionTrace {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssistantTurnResult {
     pub reply: String,
+    pub transcript: Option<String>,
     pub mode_used: String,
     pub asked_for_image: bool,
     pub notification_sent: bool,
@@ -1840,6 +1841,137 @@ pub async fn run_shell_raw(cmd: &str) -> Result<String, String> {
         };
         Ok(combined.chars().take(2400).collect())
     }
+}
+
+fn clean_spoken_text(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            !line.trim_start().starts_with("http") && !line.trim_start().starts_with("```")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('*', "")
+        .replace('`', "")
+        .replace('#', "")
+        .chars()
+        .take(380)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn looks_swedish(text: &str) -> bool {
+    let low = text.to_lowercase();
+    if low.chars().any(|c| matches!(c, 'å' | 'ä' | 'ö')) {
+        return true;
+    }
+    [" och ", " är ", " jag ", " det ", " på ", " för ", " med ", " hej ", " här "]
+        .iter()
+        .any(|w| low.contains(w))
+}
+
+/// Synthesizes JARVIS/Assistant voice output into a clean 22.05kHz PCM WAV base64 string
+/// so the frontend plays it through WebAudio AnalyserNode to drive live bubble/orb speech reactivity!
+pub async fn synthesize_speech_wav_base64(
+    state: &Arc<AppState>,
+    text: &str,
+) -> Result<String, String> {
+    let (enabled, voice_name, rate) = if let Ok(s) = state.settings.lock() {
+        (s.voice_enabled, s.voice_name.clone(), s.speech_rate)
+    } else {
+        (true, "Daniel".to_string(), 192)
+    };
+
+    if !enabled {
+        return Ok(String::new());
+    }
+
+    let spoken = clean_spoken_text(text);
+    if spoken.is_empty() {
+        return Ok(String::new());
+    }
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(1);
+    let tmp_wav = std::env::temp_dir().join(format!("jarvis_tts_{}.wav", unique));
+
+    #[cfg(target_os = "macos")]
+    {
+        let target_voice = if looks_swedish(&spoken) {
+            "Alva".to_string()
+        } else {
+            voice_name.trim().to_string()
+        };
+
+        let mut ok = false;
+        if !target_voice.is_empty() && target_voice != "System Default" {
+            if let Ok(st) = tokio::process::Command::new("say")
+                .args([
+                    "-v",
+                    &target_voice,
+                    "-r",
+                    &rate.to_string(),
+                    "-o",
+                ])
+                .arg(&tmp_wav)
+                .args(["--data-format=LEI16@22050", &spoken])
+                .status()
+                .await
+            {
+                ok = st.success();
+            }
+        }
+
+        if !ok {
+            let st = tokio::process::Command::new("say")
+                .args(["-r", &rate.to_string(), "-o"])
+                .arg(&tmp_wav)
+                .args(["--data-format=LEI16@22050", &spoken])
+                .status()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !st.success() {
+                return Err("macOS say WAV synthesis failed".into());
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = rate;
+        let dest = tmp_wav.to_string_lossy().replace('\'', "''");
+        let escaped_text = spoken.replace('\'', "''");
+        let escaped_voice = voice_name.trim().replace('\'', "''");
+        let want_sv = looks_swedish(&spoken);
+        let culture = if want_sv { "sv-SE" } else { "en-GB" };
+        let ps = format!(
+            r#"
+Add-Type -AssemblyName System.Speech
+$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$synth.Rate = 1
+$voices = $synth.GetInstalledVoices() | ForEach-Object {{ $_.VoiceInfo }}
+$match = $voices | Where-Object {{ $_.Culture.Name -eq '{c}' -or $_.Name -like '*{v}*' }} | Select-Object -First 1
+if ($match) {{ $synth.SelectVoice($match.Name) }}
+$synth.SetOutputToWaveFile('{dest}')
+$synth.Speak('{t}')
+$synth.SetOutputToNull()
+$synth.Dispose()
+"#,
+            c = culture,
+            v = escaped_voice,
+            dest = dest,
+            t = escaped_text
+        );
+        run_powershell(&ps).await?;
+    }
+
+    let bytes = tokio::fs::read(&tmp_wav)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = tokio::fs::remove_file(&tmp_wav).await;
+    Ok(BASE64.encode(bytes))
 }
 
 /// Speaks JARVIS's response asynchronously via native OS TTS (`say` on macOS, `System.Speech` on Windows)

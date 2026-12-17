@@ -35,7 +35,7 @@ fn escape_ps_single(input: &str) -> String {
         .replace('\r', " ")
 }
 
-/// Dispatches a native OS Notification (Windows 10/11 Toast + macOS Notification Center) + in-HUD widget alert.
+/// Dispatches a native OS Notification (Windows 10/11 Toast + macOS Notification Center) + in-bubble alert.
 pub fn send_native_notification(
     app: &AppHandle,
     title: &str,
@@ -45,7 +45,6 @@ pub fn send_native_notification(
     query: Option<String>,
     image_count: usize,
 ) {
-    // 1. Tauri Cross-Platform Notification Plugin (Windows WinRT Toast & macOS UNUserNotificationCenter)
     let combined_body = if subtitle.is_empty() {
         body.to_string()
     } else {
@@ -58,7 +57,6 @@ pub fn send_native_notification(
         .body(&combined_body)
         .show();
 
-    // 2a. macOS Native Notification Center bridge (reliable even for unsigned local dev builds)
     #[cfg(target_os = "macos")]
     {
         let _ = plugin_result;
@@ -76,7 +74,6 @@ pub fn send_native_notification(
         });
     }
 
-    // 2b. Windows 10/11 Native WinRT Toast / NotifyIcon fallback if portable .exe isn't registered in Start Menu yet
     #[cfg(target_os = "windows")]
     if plugin_result.is_err() {
         let t = escape_ps_single(title);
@@ -93,7 +90,6 @@ pub fn send_native_notification(
         });
     }
 
-    // 3. Emit real-time HUD widget notification event
     let payload = NotificationPayload {
         title: title.to_string(),
         subtitle: subtitle.to_string(),
@@ -105,14 +101,20 @@ pub fn send_native_notification(
     let _ = app.emit("jarvis://notification", payload);
 }
 
-/// Dedicated notification dispatcher triggered whenever JARVIS replies with an image
+/// Dedicated notification dispatcher triggered whenever the assistant replies with an image
 /// after being asked to search for an image.
 pub fn notify_image_reply(
     app: &AppHandle,
+    assistant_name: &str,
     query: &str,
     image_count: usize,
     top_image_title: &str,
 ) {
+    let clean_name = if assistant_name.trim().is_empty() {
+        "J.A.R.V.I.S."
+    } else {
+        assistant_name.trim()
+    };
     let clean_title = if top_image_title.trim().is_empty() {
         query
     } else {
@@ -120,7 +122,7 @@ pub fn notify_image_reply(
     };
     let subtitle = format!("Visual Recon: \"{}\"", query);
     let body = format!(
-        "Sir, I replied with {} image match{} (top: \"{}\") in your HUD Widget.",
+        "Replied with {} image match{} (top: \"{}\").",
         image_count,
         if image_count == 1 { "" } else { "es" },
         clean_title
@@ -128,7 +130,7 @@ pub fn notify_image_reply(
 
     send_native_notification(
         app,
-        "J.A.R.V.I.S. • Image Reply Ready",
+        &format!("{} • Image Reply Ready", clean_name),
         &subtitle,
         &body,
         "image_reply",

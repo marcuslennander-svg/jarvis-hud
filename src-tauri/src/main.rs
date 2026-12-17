@@ -3,6 +3,7 @@
 mod ai_brain;
 mod commands_engine;
 mod image_search;
+mod input_hooks;
 mod link_embeds;
 mod notifications;
 mod state;
@@ -34,8 +35,53 @@ async fn process_command(
         telemetry.inner(),
         prompt,
         attach_screen,
+        false,
     )
     .await
+}
+
+#[tauri::command]
+async fn process_voice_audio(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    telemetry: State<'_, Arc<TelemetryMonitor>>,
+    audio_wav_base64: String,
+    attach_screen: bool,
+) -> Result<AssistantTurnResult, String> {
+    ai_brain::process_voice_audio_turn(
+        &app,
+        state.inner(),
+        telemetry.inner(),
+        audio_wav_base64,
+        attach_screen,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn synthesize_speech_wav(
+    state: State<'_, Arc<AppState>>,
+    text: String,
+) -> Result<String, String> {
+    commands_engine::synthesize_speech_wav_base64(state.inner(), &text).await
+}
+
+#[tauri::command]
+fn hide_widget(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn show_widget(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    let _ = app.emit("jarvis://summon-voice", true);
+    Ok(())
 }
 
 #[tauri::command]
@@ -71,7 +117,9 @@ fn update_settings(
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_always_on_top(settings.always_on_top);
     }
-    state.save_settings(settings)
+    state.save_settings(settings)?;
+    input_hooks::sync_wake_word_listener(&app, state.inner());
+    Ok(())
 }
 
 #[tauri::command]
@@ -263,7 +311,7 @@ fn apply_bubble_bounds(
 
     let _ = win.set_size(LogicalSize::new(w, h));
 
-    let top_margin = if cfg!(target_os = "macos") { 34.0 } else { 14.0 };
+    let top_margin = if cfg!(target_os = "macos") { 24.0 } else { 0.0 };
     let (target_x, target_y) = if recenter || cur_pos.is_none() || cur_size.is_none() {
         (ox + (sw - w) / 2.0, oy + top_margin)
     } else {
@@ -317,32 +365,32 @@ fn apply_window_widget_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
 
 fn toggle_summon_hud(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
-        let is_vis = win.is_visible().unwrap_or(true);
-        let is_foc = win.is_focused().unwrap_or(false);
-        if is_vis && is_foc {
-            let _ = win.hide();
-        } else {
+        let is_vis = win.is_visible().unwrap_or(false);
+        if !is_vis {
             let _ = win.show();
             let _ = win.set_focus();
-            let _ = app.emit("jarvis://focus-input", true);
+            let _ = app.emit("jarvis://summon-voice", true);
+        } else {
+            let _ = win.set_focus();
+            let _ = app.emit("jarvis://retract-or-listen", true);
         }
     }
 }
 
 fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), Box<dyn std::error::Error>> {
-    let ask_item = MenuItem::with_id(app, "ask_jarvis", "Ask J.A.R.V.I.S. (Ctrl+Space)", true, None::<&str>)?;
-    let orb_item = MenuItem::with_id(app, "mode_orb", "Collapse to Idle Orb", true, None::<&str>)?;
-    let cmds_item = MenuItem::with_id(app, "open_commands", "Open Commands (⌘K / Ctrl+K)", true, None::<&str>)?;
+    let ask_item = MenuItem::with_id(app, "ask_jarvis", "Summon & Listen (Ctrl+Space)", true, None::<&str>)?;
+    let settings_item = MenuItem::with_id(app, "open_settings", "Settings & Name / Gemini Key (Cmd+,)", true, None::<&str>)?;
+    let cmds_item = MenuItem::with_id(app, "open_commands", "Voice Commands Reference", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let stop_item = MenuItem::with_id(app, "stop_task", "Emergency Stop (Esc × 2)", true, None::<&str>)?;
+    let stop_item = MenuItem::with_id(app, "stop_task", "Stop (Esc x 2)", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Power Down J.A.R.V.I.S.", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit J.A.R.V.I.S.", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
         &[
             &ask_item,
-            &orb_item,
+            &settings_item,
             &cmds_item,
             &sep1,
             &stop_item,
@@ -355,7 +403,7 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), Box<dyn std::
 
     TrayIconBuilder::new()
         .icon(tray_icon)
-        .tooltip("J.A.R.V.I.S. Mark VII — Ctrl+Space / Opt+Space")
+        .tooltip("J.A.R.V.I.S. — Hej <Name> or Hold Right Shift")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app_handle, event| match event.id.as_ref() {
@@ -364,12 +412,14 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), Box<dyn std::
                     let _ = win.show();
                     let _ = win.set_focus();
                 }
-                let _ = app_handle.emit("jarvis://widget-mode", "bubble");
-                let _ = app_handle.emit("jarvis://focus-input", true);
+                let _ = app_handle.emit("jarvis://summon-voice", true);
             }
-            "mode_orb" => {
-                let _ = apply_window_widget_mode(app_handle, "orb");
-                let _ = app_handle.emit("jarvis://widget-mode", "orb");
+            "open_settings" => {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+                let _ = app_handle.emit("jarvis://open-settings", true);
             }
             "open_commands" => {
                 if let Some(win) = app_handle.get_webview_window("main") {
@@ -384,6 +434,7 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), Box<dyn std::
             }
             "quit" => {
                 state.trigger_abort();
+                state.stop_wake_process();
                 app_handle.exit(0);
             }
             _ => {}
@@ -407,6 +458,7 @@ fn main() {
     let app_state = Arc::new(AppState::new());
     let telemetry = Arc::new(TelemetryMonitor::new());
     let tray_state = Arc::clone(&app_state);
+    let hooks_state = Arc::clone(&app_state);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
@@ -425,8 +477,12 @@ fn main() {
             let handle = app.handle();
             let _ = setup_tray(handle, tray_state);
 
-            // Position floating orb + bubble widget at top-center on launch
-            let _ = apply_bubble_bounds(handle, 440.0, 220.0, true);
+            // Position top-center flush for slide-in entry
+            let _ = apply_bubble_bounds(handle, 430.0, 220.0, true);
+
+            // Start global Hold-to-Talk (Right Shift) & native on-device wake word ("hej <name>")
+            input_hooks::spawn_ptt_monitor(handle.clone(), Arc::clone(&hooks_state));
+            input_hooks::sync_wake_word_listener(handle, &hooks_state);
 
             // Register OpenAI Skydive shortcut (Control+Space) + Option+Space fallback
             let ctrl_space = Shortcut::new(Some(Modifiers::CONTROL), Code::Space);
@@ -438,6 +494,10 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             process_command,
+            process_voice_audio,
+            synthesize_speech_wav,
+            hide_widget,
+            show_widget,
             get_telemetry,
             get_command_catalog,
             get_settings,

@@ -15,6 +15,8 @@ use tauri::AppHandle;
 #[derive(Debug, Deserialize)]
 struct LlmEnvelope {
     #[serde(default)]
+    transcript: String,
+    #[serde(default)]
     actions: Vec<LlmToolCall>,
     #[serde(default)]
     links: Vec<String>,
@@ -29,13 +31,14 @@ struct LlmToolCall {
     args: Value,
 }
 
-/// Main entry point for every voice or text command sent to J.A.R.V.I.S.
+/// Main entry point for every voice or text command.
 pub async fn process_user_turn(
     app: &AppHandle,
     state: &Arc<AppState>,
     telemetry: &Arc<TelemetryMonitor>,
     prompt: String,
     attach_screen: bool,
+    speak_in_backend: bool,
 ) -> Result<AssistantTurnResult, String> {
     let started = Instant::now();
     let start_gen = state.current_generation();
@@ -50,8 +53,15 @@ pub async fn process_user_turn(
         .map(|s| s.clone())
         .unwrap_or_default();
 
-    let normalized_lower = normalize_command(&trimmed);
-    let detected_img_query = image_search::detect_image_search_intent(&trimmed);
+    let normalized_lower = normalize_command(&trimmed, &settings.assistant_name);
+    let cleaned_prompt = strip_wake_phrase(&trimmed, &settings.assistant_name);
+    let effective_prompt = if cleaned_prompt.is_empty() {
+        trimmed.clone()
+    } else {
+        cleaned_prompt
+    };
+
+    let detected_img_query = image_search::detect_image_search_intent(&effective_prompt);
     let wants_screen = attach_screen
         || normalized_lower.contains("my screen")
         || normalized_lower.contains("capture screen")
@@ -67,7 +77,7 @@ pub async fn process_user_turn(
 
     // 1. Check Custom & Preloaded Stark Protocols first for instant 0ms trigger match
     let matched_protocol = state.protocols.lock().ok().and_then(|list| {
-        let low = trimmed.to_lowercase();
+        let low = effective_prompt.to_lowercase();
         list.iter()
             .find(|p| {
                 let trig = p.trigger_phrase.to_lowercase();
@@ -84,7 +94,8 @@ pub async fn process_user_turn(
         let has_img_step = proto.steps.iter().any(|s| s.kind == "image_search");
         AssistantTurnResult {
             reply: proto.jarvis_reply.clone(),
-            mode_used: format!("Stark Protocol • {}", proto.name),
+            transcript: Some(trimmed.clone()),
+            mode_used: format!("Protocol • {}", proto.name),
             asked_for_image: detected_img_query.is_some() || has_img_step,
             notification_sent: false,
             images: imgs,
@@ -94,13 +105,13 @@ pub async fn process_user_turn(
             files_found: Vec::new(),
             traces,
         }
-    } else if !wants_screen && is_fast_local_command(&trimmed, &normalized_lower) {
+    } else if !wants_screen && is_fast_local_command(&effective_prompt, &normalized_lower) {
         // 2. Deterministic OS & utility actions execute locally in <50ms even when Gemini is configured
         run_local_tactical_router(
             app,
             state,
             telemetry,
-            &trimmed,
+            &effective_prompt,
             None,
             screen_data_url,
         )
@@ -109,7 +120,10 @@ pub async fn process_user_turn(
         // 3. Explicit Image Search: run live multi-source image search + fast LLM caption concurrently!
         if let Some((ref provider, ref api_key, ref model)) = active_llm {
             let search_fut = image_search::search_images(&state.http_client, img_query, 6);
-            let caption_sys = "You are J.A.R.V.I.S. Respond in 1-2 crisp, helpful sentences about what the user is searching an image for. Address the user naturally as 'sir'. Plain text only, no JSON.";
+            let caption_sys = format!(
+                "You are {}. Respond in 1-2 crisp, helpful sentences about what the user is searching an image for, matching the user's language (Swedish or English). Plain text only, no JSON.",
+                settings.assistant_name
+            );
             let caption_user = format!("User asked to search for images of: {}", img_query);
             let caption_fut = tokio::time::timeout(
                 Duration::from_millis(3500),
@@ -119,7 +133,7 @@ pub async fn process_user_turn(
                     api_key,
                     model,
                     &settings.ollama_url,
-                    caption_sys,
+                    &caption_sys,
                     &caption_user,
                 ),
             );
@@ -133,10 +147,7 @@ pub async fn process_user_turn(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| {
                     if count > 0 {
-                        format!(
-                            "Here are {} visual results for \"{}\", sir.",
-                            count, img_query
-                        )
+                        format!("Here are {} visual results for \"{}\", sir.", count, img_query)
                     } else {
                         format!("No unobstructed imagery matched \"{}\", sir.", img_query)
                     }
@@ -148,6 +159,7 @@ pub async fn process_user_turn(
             }];
             AssistantTurnResult {
                 reply: caption,
+                transcript: Some(trimmed.clone()),
                 mode_used: format!("Visual Recon • {} ({})", provider.to_uppercase(), model),
                 asked_for_image: true,
                 notification_sent: false,
@@ -163,7 +175,7 @@ pub async fn process_user_turn(
                 app,
                 state,
                 telemetry,
-                &trimmed,
+                &effective_prompt,
                 detected_img_query.clone(),
                 screen_data_url,
             )
@@ -185,7 +197,7 @@ pub async fn process_user_turn(
             &api_key,
             &model,
             &settings,
-            &trimmed,
+            &effective_prompt,
             &recent_history,
             screen_data_url.clone(),
         )
@@ -217,7 +229,7 @@ pub async fn process_user_turn(
                     app,
                     state,
                     telemetry,
-                    &trimmed,
+                    &effective_prompt,
                     detected_img_query.clone(),
                     screen_data_url,
                 )
@@ -225,22 +237,22 @@ pub async fn process_user_turn(
             }
         }
     } else {
-        // 5. Built-in Zero-Key Stark Tactical Router (instant native commands + live web APIs)
+        // 5. Built-in Zero-Key Stark Tactical Router
         run_local_tactical_router(
             app,
             state,
             telemetry,
-            &trimmed,
+            &effective_prompt,
             detected_img_query.clone(),
             screen_data_url,
         )
         .await
     };
 
-    // Abort check (if user double-tapped Esc while running)
     if state.current_generation() != start_gen {
         return Ok(AssistantTurnResult {
             reply: "Task aborted on your mark, sir.".into(),
+            transcript: Some(trimmed),
             mode_used: "Aborted".into(),
             asked_for_image: false,
             notification_sent: false,
@@ -251,13 +263,281 @@ pub async fn process_user_turn(
             files_found: Vec::new(),
             traces: vec![ActionExecutionTrace {
                 tool: "abort".into(),
-                summary: "Emergency Stop (Esc × 2)".into(),
+                summary: "Emergency Stop (Esc x 2)".into(),
                 status: "aborted".into(),
             }],
         });
     }
 
-    // Extract any markdown images if the reply included ![alt](https://...) directly
+    if turn_result.transcript.is_none() {
+        turn_result.transcript = Some(trimmed.clone());
+    }
+
+    finalize_turn_result(
+        app,
+        state,
+        &settings,
+        &trimmed,
+        detected_img_query,
+        llm_links,
+        started,
+        speak_in_backend,
+        turn_result,
+    )
+    .await
+}
+
+/// Direct multimodal audio turn: sends captured 16kHz PCM WAV straight to Gemini 2.5 Flash
+/// so voice works reliably on macOS WKWebView & Windows even when browser SpeechRecognition is unavailable!
+pub async fn process_voice_audio_turn(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    telemetry: &Arc<TelemetryMonitor>,
+    audio_wav_base64: String,
+    attach_screen: bool,
+) -> Result<AssistantTurnResult, String> {
+    let started = Instant::now();
+    let start_gen = state.current_generation();
+    let settings = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+
+    let mut screen_data_url = if attach_screen {
+        commands_engine::capture_screen_data_url().await.ok()
+    } else {
+        None
+    };
+
+    let active_llm = resolve_active_llm(&settings);
+    let Some((provider, api_key, model)) = active_llm else {
+        return Ok(AssistantTurnResult {
+            reply: format!(
+                "I heard your voice, sir, but no Gemini API key is configured yet. Press Cmd+Comma (or open Settings from the menu bar) to paste your Gemini key so {} can understand raw speech and answer immediately.",
+                settings.assistant_name
+            ),
+            transcript: Some("(Voice audio captured)".into()),
+            mode_used: "Setup Required".into(),
+            asked_for_image: false,
+            notification_sent: false,
+            images: Vec::new(),
+            embeds: Vec::new(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            screen_capture_data_url: screen_data_url,
+            files_found: Vec::new(),
+            traces: Vec::new(),
+        });
+    };
+
+    if provider != "gemini" {
+        return Ok(AssistantTurnResult {
+            reply: "Voice audio streaming requires Google Gemini in Settings (Cmd+,) so raw speech can be transcribed directly.".into(),
+            transcript: Some("(Voice audio captured)".into()),
+            mode_used: provider.to_uppercase(),
+            asked_for_image: false,
+            notification_sent: false,
+            images: Vec::new(),
+            embeds: Vec::new(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            screen_capture_data_url: screen_data_url,
+            files_found: Vec::new(),
+            traces: Vec::new(),
+        });
+    }
+
+    let recent_history: Vec<ChatHistoryEntry> = state
+        .history
+        .lock()
+        .map(|h| h.iter().rev().take(6).cloned().collect::<Vec<_>>().into_iter().rev().collect())
+        .unwrap_or_default();
+
+    let snap = telemetry.snapshot();
+    let system_prompt = build_agent_system_prompt(&settings, &snap, true);
+
+    let raw_text = call_gemini_audio(
+        &state.http_client,
+        &api_key,
+        &model,
+        &system_prompt,
+        &audio_wav_base64,
+        &recent_history,
+        screen_data_url.as_deref(),
+    )
+    .await?;
+
+    if state.current_generation() != start_gen {
+        return Ok(AssistantTurnResult {
+            reply: "Task aborted on your mark, sir.".into(),
+            transcript: None,
+            mode_used: "Aborted".into(),
+            asked_for_image: false,
+            notification_sent: false,
+            images: Vec::new(),
+            embeds: Vec::new(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            screen_capture_data_url: None,
+            files_found: Vec::new(),
+            traces: vec![ActionExecutionTrace {
+                tool: "abort".into(),
+                summary: "Emergency Stop (Esc x 2)".into(),
+                status: "aborted".into(),
+            }],
+        });
+    }
+
+    let cleaned_json = strip_json_fences(&raw_text);
+    let mut images = Vec::new();
+    let mut files_found = Vec::new();
+    let mut traces = Vec::new();
+    let mut asked_for_image = false;
+    let mut observations = Vec::new();
+
+    if let Ok(env) = serde_json::from_str::<LlmEnvelope>(cleaned_json) {
+        let user_transcript = env.transcript.trim().to_string();
+        let detected_img_query = if !user_transcript.is_empty() {
+            image_search::detect_image_search_intent(&user_transcript)
+        } else {
+            None
+        };
+
+        for call in &env.actions {
+            match execute_single_tool(
+                app,
+                state,
+                &call.tool,
+                &call.args,
+                settings.allow_shell_commands,
+                &mut images,
+                &mut files_found,
+                &mut screen_data_url,
+                &mut asked_for_image,
+            )
+            .await
+            {
+                Ok(obs) => {
+                    traces.push(ActionExecutionTrace {
+                        tool: call.tool.clone(),
+                        summary: obs.chars().take(120).collect(),
+                        status: "ok".into(),
+                    });
+                    if !obs.is_empty() {
+                        observations.push(obs);
+                    }
+                }
+                Err(err) => {
+                    traces.push(ActionExecutionTrace {
+                        tool: call.tool.clone(),
+                        summary: err,
+                        status: "error".into(),
+                    });
+                }
+            }
+        }
+
+        if detected_img_query.is_some() {
+            asked_for_image = true;
+        }
+        if asked_for_image && images.is_empty() {
+            if let Some(ref q) = detected_img_query {
+                if let Ok(found) = image_search::search_images(&state.http_client, q, 6).await {
+                    traces.push(ActionExecutionTrace {
+                        tool: "search_images".into(),
+                        summary: format!("Visual Recon '{}' ({} results)", q, found.len()),
+                        status: "ok".into(),
+                    });
+                    images = found;
+                }
+            }
+        }
+
+        let mut reply = env.final_reply.trim().to_string();
+        if reply.is_empty() {
+            reply = if !observations.is_empty() {
+                observations.join("\n\n")
+            } else {
+                "Executed on your mark, sir.".into()
+            };
+        } else if !observations.is_empty()
+            && observations.iter().any(|o| o.contains(":\n") || o.contains("°C"))
+        {
+            reply = format!("{}\n\n{}", reply, observations.join("\n"));
+        }
+
+        let turn = AssistantTurnResult {
+            reply,
+            transcript: if user_transcript.is_empty() {
+                None
+            } else {
+                Some(user_transcript.clone())
+            },
+            mode_used: format!("GEMINI ({})", model),
+            asked_for_image,
+            notification_sent: false,
+            images,
+            embeds: Vec::new(),
+            elapsed_ms: 0,
+            screen_capture_data_url: screen_data_url,
+            files_found,
+            traces,
+        };
+
+        finalize_turn_result(
+            app,
+            state,
+            &settings,
+            if user_transcript.is_empty() {
+                "(Voice query)"
+            } else {
+                &user_transcript
+            },
+            detected_img_query,
+            env.links,
+            started,
+            false,
+            turn,
+        )
+        .await
+    } else {
+        let turn = AssistantTurnResult {
+            reply: raw_text.trim().to_string(),
+            transcript: None,
+            mode_used: format!("GEMINI ({})", model),
+            asked_for_image: false,
+            notification_sent: false,
+            images,
+            embeds: Vec::new(),
+            elapsed_ms: 0,
+            screen_capture_data_url: screen_data_url,
+            files_found,
+            traces,
+        };
+        finalize_turn_result(
+            app,
+            state,
+            &settings,
+            "(Voice query)",
+            None,
+            Vec::new(),
+            started,
+            false,
+            turn,
+        )
+        .await
+    }
+}
+
+async fn finalize_turn_result(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    settings: &JarvisSettings,
+    user_label: &str,
+    detected_img_query: Option<String>,
+    llm_links: Vec<String>,
+    started: Instant,
+    speak_in_backend: bool,
+    mut turn_result: AssistantTurnResult,
+) -> Result<AssistantTurnResult, String> {
     if turn_result.images.is_empty() {
         let md_imgs = image_search::extract_markdown_images(&turn_result.reply);
         if !md_imgs.is_empty() {
@@ -265,23 +545,20 @@ pub async fn process_user_turn(
         }
     }
 
-    // Resolve rich link preview & embed cards (YouTube, Spotify, OG articles) from LLM links, reply text, or pasted URLs
     if turn_result.embeds.is_empty() {
         let mut urls = llm_links;
         urls.extend(link_embeds::extract_urls(&turn_result.reply));
-        urls.extend(link_embeds::extract_urls(&trimmed));
+        urls.extend(link_embeds::extract_urls(user_label));
         if !urls.is_empty() {
             turn_result.embeds = link_embeds::resolve_embeds(&state.http_client, urls).await;
         }
     }
 
-    // CRITICAL REQUIREMENT:
-    // "send notification if they reply with an image if asked to search for an image"
     if turn_result.asked_for_image && !turn_result.images.is_empty() && settings.image_notifications
     {
         let query_label = detected_img_query
             .clone()
-            .unwrap_or_else(|| trimmed.chars().take(48).collect());
+            .unwrap_or_else(|| user_label.chars().take(48).collect());
         let top_title = turn_result
             .images
             .first()
@@ -289,6 +566,7 @@ pub async fn process_user_turn(
             .unwrap_or(&query_label);
         notifications::notify_image_reply(
             app,
+            &settings.assistant_name,
             &query_label,
             turn_result.images.len(),
             top_title,
@@ -296,11 +574,10 @@ pub async fn process_user_turn(
         turn_result.notification_sent = true;
     }
 
-    // Persist conversation history (capped at 20 turns for minimal RAM)
     if let Ok(mut hist) = state.history.lock() {
         hist.push(ChatHistoryEntry {
             role: "user".into(),
-            content: trimmed,
+            content: user_label.to_string(),
         });
         hist.push(ChatHistoryEntry {
             role: "assistant".into(),
@@ -312,21 +589,44 @@ pub async fn process_user_turn(
         }
     }
 
-    // Speak JARVIS's reply asynchronously
-    commands_engine::speak_text(state, &turn_result.reply);
+    if speak_in_backend {
+        commands_engine::speak_text(state, &turn_result.reply);
+    }
     turn_result.elapsed_ms = started.elapsed().as_millis() as u64;
 
     Ok(turn_result)
 }
 
-fn normalize_command(raw: &str) -> String {
-    raw.trim()
-        .to_lowercase()
-        .trim_start_matches("hey jarvis")
-        .trim_start_matches("ok jarvis")
-        .trim_start_matches("jarvis")
-        .trim_start_matches([',', ':', '-', ' '])
-        .to_string()
+fn strip_wake_phrase(raw: &str, assistant_name: &str) -> String {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_lowercase();
+    let custom = assistant_name.trim().to_lowercase();
+    let mut candidates = vec![
+        "hey jarvis".to_string(),
+        "hej jarvis".to_string(),
+        "hallå jarvis".to_string(),
+        "ok jarvis".to_string(),
+        "jarvis".to_string(),
+    ];
+    if !custom.is_empty() && custom != "jarvis" {
+        candidates.push(format!("hej {}", custom));
+        candidates.push(format!("hey {}", custom));
+        candidates.push(format!("hallå {}", custom));
+        candidates.push(format!("ok {}", custom));
+        candidates.push(custom);
+    }
+    for prefix in candidates {
+        if let Some(rest) = lower.strip_prefix(&prefix) {
+            let offset = trimmed.len().saturating_sub(rest.len());
+            let tail = trimmed.get(offset..).unwrap_or("").trim_start_matches([',', ':', '-', '.', ' ']);
+            return tail.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn normalize_command(raw: &str, assistant_name: &str) -> String {
+    strip_wake_phrase(raw, assistant_name).to_lowercase()
 }
 
 fn is_fast_local_command(raw: &str, lower: &str) -> bool {
@@ -480,31 +780,28 @@ fn resolve_active_llm(settings: &JarvisSettings) -> Option<(String, String, Stri
     }
 }
 
-async fn run_llm_agent_turn(
-    app: &AppHandle,
-    state: &Arc<AppState>,
-    telemetry: &Arc<TelemetryMonitor>,
-    provider: &str,
-    api_key: &str,
-    model: &str,
+fn build_agent_system_prompt(
     settings: &JarvisSettings,
-    user_prompt: &str,
-    history: &[ChatHistoryEntry],
-    mut screen_data_url: Option<String>,
-) -> Result<(AssistantTurnResult, Vec<String>), String> {
-    let snap = telemetry.snapshot();
+    snap: &crate::telemetry::TelemetrySnapshot,
+    include_transcript_field: bool,
+) -> String {
     let os_label = if cfg!(target_os = "windows") { "Windows 10/11" } else { "macOS" };
-    let system_prompt = format!(
-        r#"You are J.A.R.V.I.S. (Just A Rather Very Intelligent System), Tony Stark's refined, super-fast tactical AI assistant running natively on {} inside a floating Skydive-style top-center bubble widget.
-Live System Telemetry: CPU {:.1}%, RAM {:.1}/{:.1} GB, Jarvis Footprint {:.1} MB, Frontmost App: "{}".
+    let transcript_line = if include_transcript_field {
+        "  \"transcript\": \"<exact concise transcription of what the user spoke>\",\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"You are {}, a super-fast, intelligent desktop voice assistant running natively on {} inside a floating Skydive-style top-center bubble widget.
+Live System Telemetry: CPU {:.1}%, RAM {:.1}/{:.1} GB, Footprint {:.1} MB, Frontmost App: "{}".
 
 Respond ONLY with a valid JSON object matching this schema (no markdown fences around JSON):
 {{
-  "actions": [
+{}  "actions": [
     {{ "tool": "<tool_name>", "args": {{ ... }} }}
   ],
   "links": ["https://..."],
-  "final_reply": "<concise, punchy J.A.R.V.I.S. reply fit for a compact floating bubble — address user naturally as 'sir'>"
+  "final_reply": "<concise, punchy spoken reply in the SAME language the user spoke (Swedish or English) — fit for a compact floating voice bubble>"
 }}
 
 Guidelines:
@@ -526,13 +823,113 @@ Guidelines:
   - "run_applescript": {{ "script": "tell application \"Finder\" to ..." }}
   - "run_shell": {{ "command": "uname -a" }}
 "#,
+        settings.assistant_name,
         os_label,
         snap.cpu_usage_pct,
         snap.ram_used_gb,
         snap.ram_total_gb,
         snap.jarvis_ram_mb,
-        snap.frontmost_app
+        snap.frontmost_app,
+        transcript_line
+    )
+}
+
+async fn call_gemini_audio(
+    client: &reqwest::Client,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    audio_wav_base64: &str,
+    history: &[ChatHistoryEntry],
+    screen_data_url: Option<&str>,
+) -> Result<String, String> {
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
+        model, api_key
     );
+    let mut contents: Vec<Value> = history
+        .iter()
+        .map(|h| {
+            let role = if h.role == "assistant" { "model" } else { "user" };
+            json!({ "role": role, "parts": [{ "text": h.content }] })
+        })
+        .collect();
+
+    let mut parts = vec![
+        json!({ "text": "Transcribe the attached voice command into `transcript`, execute any helpful desktop/search tools, and reply concisely in the same language." }),
+        json!({
+            "inline_data": {
+                "mime_type": "audio/wav",
+                "data": audio_wav_base64
+            }
+        }),
+    ];
+    if let Some(data_url) = screen_data_url {
+        if let Some(b64) = data_url.strip_prefix("data:image/jpeg;base64,") {
+            parts.push(json!({
+                "inline_data": {
+                    "mime_type": "image/jpeg",
+                    "data": b64
+                }
+            }));
+        }
+    }
+    contents.push(json!({ "role": "user", "parts": parts }));
+
+    let mut gen_cfg = json!({ "temperature": 0.3, "responseMimeType": "application/json" });
+    let use_thinking_zero = model.starts_with("gemini-2.5-flash");
+    if use_thinking_zero {
+        gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+    }
+
+    let body = json!({
+        "system_instruction": { "parts": [{ "text": system_prompt }] },
+        "contents": contents,
+        "generationConfig": gen_cfg
+    });
+    let mut resp = client.post(&url).json(&body).send().await.map_err(|e| e.to_string())?;
+    if resp.status().as_u16() == 400 && use_thinking_zero {
+        let fallback_body = json!({
+            "system_instruction": { "parts": [{ "text": system_prompt }] },
+            "contents": contents,
+            "generationConfig": { "temperature": 0.3, "responseMimeType": "application/json" }
+        });
+        resp = client
+            .post(&url)
+            .json(&fallback_body)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    if !resp.status().is_success() {
+        return Err(format!("Gemini audio HTTP {}", resp.status()));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    val.get("candidates")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(|p| p.get(0))
+        .and_then(|p| p.get("text"))
+        .and_then(|t| t.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "Empty Gemini audio response".into())
+}
+
+async fn run_llm_agent_turn(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    telemetry: &Arc<TelemetryMonitor>,
+    provider: &str,
+    api_key: &str,
+    model: &str,
+    settings: &JarvisSettings,
+    user_prompt: &str,
+    history: &[ChatHistoryEntry],
+    mut screen_data_url: Option<String>,
+) -> Result<(AssistantTurnResult, Vec<String>), String> {
+    let snap = telemetry.snapshot();
+    let system_prompt = build_agent_system_prompt(settings, &snap, false);
 
     let raw_text = call_llm_provider(
         &state.http_client,
@@ -606,6 +1003,7 @@ Guidelines:
         Ok((
             AssistantTurnResult {
                 reply,
+                transcript: None,
                 mode_used: format!("{} ({})", provider.to_uppercase(), model),
                 asked_for_image,
                 notification_sent: false,
@@ -622,6 +1020,7 @@ Guidelines:
         Ok((
             AssistantTurnResult {
                 reply: raw_text.trim().to_string(),
+                transcript: None,
                 mode_used: format!("{} ({})", provider.to_uppercase(), model),
                 asked_for_image: false,
                 notification_sent: false,
@@ -1007,13 +1406,12 @@ async fn run_local_tactical_router(
     detected_img_query: Option<String>,
     mut screen_data_url: Option<String>,
 ) -> AssistantTurnResult {
-    let lower = prompt
-        .trim()
-        .to_lowercase()
-        .trim_start_matches("hey jarvis")
-        .trim_start_matches("jarvis")
-        .trim_start_matches([',', ':', ' '])
-        .to_string();
+    let assistant_name = state
+        .settings
+        .lock()
+        .map(|s| s.assistant_name.clone())
+        .unwrap_or_else(|_| "Jarvis".to_string());
+    let lower = normalize_command(prompt, &assistant_name);
 
     let mut traces = Vec::new();
     let mut images = Vec::new();
@@ -1037,6 +1435,7 @@ async fn run_local_tactical_router(
                         "Right away, sir. I've acquired {} visual matches for \"{}\" (leading with \"{}\"), pinned them to your Visual Recon Widget, and dispatched a desktop notification.",
                         count, query, top
                     ),
+                    transcript: None,
                     mode_used: "Stark Tactical Core".into(),
                     asked_for_image,
                     notification_sent: false,
@@ -1054,6 +1453,7 @@ async fn run_local_tactical_router(
                         "I scanned the visual archives for \"{}\", sir, but no unobstructed imagery matched those exact parameters. Try a broader visual query.",
                         query
                     ),
+                    transcript: None,
                     mode_used: "Stark Tactical Core".into(),
                     asked_for_image,
                     notification_sent: false,
@@ -1068,6 +1468,7 @@ async fn run_local_tactical_router(
             Err(e) => {
                 return AssistantTurnResult {
                     reply: format!("Visual recon uplink encountered turbulence: {}", e),
+                    transcript: None,
                     mode_used: "Stark Tactical Core".into(),
                     asked_for_image,
                     notification_sent: false,
@@ -1101,6 +1502,7 @@ async fn run_local_tactical_router(
         });
         return AssistantTurnResult {
             reply: format!("Loaded interactive preview for **{}**, sir.", title),
+            transcript: None,
             mode_used: "Link & Embed Card".into(),
             asked_for_image: false,
             notification_sent: false,
@@ -1137,6 +1539,7 @@ async fn run_local_tactical_router(
         };
         return AssistantTurnResult {
             reply,
+            transcript: None,
             mode_used: "Stark Workshop Shell".into(),
             asked_for_image: false,
             notification_sent: false,
@@ -1183,6 +1586,7 @@ async fn run_local_tactical_router(
                 "Projecting a holographic Skydive reticle onto your display now, sir — {}. The overlay is click-through so it won't interrupt your cursor.",
                 msg
             ),
+            transcript: None,
             mode_used: "Skydive Overlay Engine".into(),
             asked_for_image: false,
             notification_sent: false,
@@ -1225,6 +1629,7 @@ async fn run_local_tactical_router(
         };
         return AssistantTurnResult {
             reply,
+            transcript: None,
             mode_used: "Skydive Vision Core".into(),
             asked_for_image: false,
             notification_sent: false,
@@ -1436,6 +1841,7 @@ async fn run_local_tactical_router(
             traces.push(ActionExecutionTrace { tool: "spotlight_search".into(), summary: format!("Listed {} recent Downloads", count), status: "ok".into() });
             return AssistantTurnResult {
                 reply: format!("I've pulled up the {} most recent items in your Downloads folder below, sir. Click any entry to Preview or Reveal.", count),
+                transcript: None,
                 mode_used: "Stark File Index".into(),
                 asked_for_image: false,
                 notification_sent: false,
@@ -1469,6 +1875,7 @@ async fn run_local_tactical_router(
             traces.push(ActionExecutionTrace { tool: "spotlight_search".into(), summary: format!("Spotlight '{}' -> {} files", q, count), status: "ok".into() });
             return AssistantTurnResult {
                 reply: format!("File index returned {} matches for `{}`, sir.", count, q),
+                transcript: None,
                 mode_used: "Stark File Index".into(),
                 asked_for_image: false,
                 notification_sent: false,
@@ -1559,6 +1966,7 @@ async fn run_local_tactical_router(
         traces.push(ActionExecutionTrace { tool: "youtube_search".into(), summary: format!("YouTube: {}", clean_q), status: "ok".into() });
         return AssistantTurnResult {
             reply: format!("Here's a quick YouTube search link for **{}**, sir.", clean_q),
+            transcript: None,
             mode_used: "Web & Media Link".into(),
             asked_for_image: false,
             notification_sent: false,
@@ -1591,6 +1999,7 @@ async fn run_local_tactical_router(
             traces.push(ActionExecutionTrace { tool: "web_launcher".into(), summary: format!("{} search: {}", engine, q), status: "ok".into() });
             return AssistantTurnResult {
                 reply: format!("Launched {} search for \"{}\" in your browser, sir.", engine, q.trim()),
+                transcript: None,
                 mode_used: "Web Launcher".into(),
                 asked_for_image: false,
                 notification_sent: false,
@@ -1652,6 +2061,7 @@ async fn run_local_tactical_router(
             }
             return AssistantTurnResult {
                 reply: format!("From my intelligence archives on **{}**, sir:\n\n{}", card.title, summary),
+                transcript: None,
                 mode_used: "Knowledge Archive".into(),
                 asked_for_image: false,
                 notification_sent: false,
@@ -1677,7 +2087,7 @@ async fn run_local_tactical_router(
 
     simple_turn(
         format!(
-            "I registered `\"{}\"` on local tactical comms, sir. Add your **Gemini API key** in **Settings (⚙)** for instant conversational AI, or try any built-in command right away: *\"Search for an image of a fusion reactor\"*, *\"Tell me about Quantum computing\"*, paste any YouTube/article URL, *\"Capture my screen\"*, *\"Tile window left\"*, or `$ <shell command>`.",
+            "I registered `\"{}\"` locally, sir. Add your **Gemini API key** in Settings (Cmd+,) for full AI voice reasoning, or speak any built-in command right away: \"Search for an image of a fusion reactor\", \"Tell me about Quantum computing\", \"Capture my screen\", or \"Tile window left\".",
             prompt.trim()
         ),
         traces,
@@ -1687,6 +2097,7 @@ async fn run_local_tactical_router(
 fn simple_turn(reply: String, traces: Vec<ActionExecutionTrace>) -> AssistantTurnResult {
     AssistantTurnResult {
         reply,
+        transcript: None,
         mode_used: "Stark Tactical Core".into(),
         asked_for_image: false,
         notification_sent: false,
