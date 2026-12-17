@@ -3,17 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>J.A.R.V.I.S. // MARK VII HUD</title>
+  <title>J.A.R.V.I.S. // Skydive Bubble Widget</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body class="mode-deck">
-  <!-- MODE D: HOLOGRAPHIC CLICK-THROUGH SCREEN GUIDE OVERLAY (Skydive Visual Pointer) -->
+<body>
+  <!-- CLICK-THROUGH HOLOGRAPHIC SCREEN GUIDE OVERLAY (?overlay=1) -->
   <div id="hologram-overlay" class="hidden">
     <div class="reticle-wrap">
       <div class="reticle-outer"></div>
       <div class="reticle-mid"></div>
-      <div class="reticle-crosshair-h"></div>
-      <div class="reticle-crosshair-v"></div>
       <div class="reticle-dot"></div>
     </div>
     <div class="reticle-banner">
@@ -22,430 +20,248 @@
     </div>
   </div>
 
-  <!-- MAIN HUD SHELL -->
-  <div id="hud-shell">
-    <!-- ==================== 1. FULL TACTICAL HUD DECK ==================== -->
-    <div id="view-deck" class="hud-view">
-      <header class="hud-topbar" data-tauri-drag-region>
-        <div class="brand-cluster" data-tauri-drag-region>
-          <span class="status-led"></span>
-          <span class="brand-title" data-tauri-drag-region>J.A.R.V.I.S.</span>
-          <span class="brand-sub" data-tauri-drag-region>MARK VII // SKYDIVE HUD</span>
-          <span id="footprint-pill" class="footprint-pill" title="Minimal Rust + Tauri Memory & CPU Footprint">
-            RUST • -- MB RAM
-          </span>
+  <!-- MAIN FLOATING SKYDIVE + SIRI WIDGET -->
+  <div id="widget-root">
+    <!-- TOP FLOATING ORB (Draggable; click toggles Idle Orb <-> Bubble) -->
+    <div id="orb-dock" class="orb-dock" data-tauri-drag-region>
+      <button
+        id="orb-button"
+        class="orb-button"
+        title="Click to toggle J.A.R.V.I.S. • Drag to move widget"
+      >
+        <canvas id="orb-canvas" width="76" height="76"></canvas>
+      </button>
+    </div>
+
+    <!-- STATE 1: IDLE HINT PILL -->
+    <button id="idle-pill" class="idle-pill hidden" title="Click or press Ctrl+Space to ask J.A.R.V.I.S.">
+      <span class="idle-shortcut" id="idle-shortcut-label">⌃ Space</span>
+      <span class="idle-sep">·</span>
+      <span>Ask J.A.R.V.I.S.</span>
+    </button>
+
+    <!-- STATES 2 / 3 / 4: EXPANDING FROSTED GLASS BUBBLE -->
+    <section id="glass-bubble" class="glass-bubble">
+      <!-- Bubble Header (Draggable) -->
+      <header class="bubble-header" data-tauri-drag-region>
+        <div class="status-cluster" data-tauri-drag-region>
+          <span id="status-dot" class="status-dot ready"></span>
+          <span id="status-text" class="status-text">J.A.R.V.I.S. · Ready</span>
         </div>
 
-        <div class="mode-switcher">
-          <button class="mode-btn active" data-set-mode="deck" title="Full Tactical HUD & Widgets">HUD Deck</button>
-          <button class="mode-btn" data-set-mode="pill" title="OpenAI Skydive Floating Top-Center Pill">Skydive Pill</button>
-          <button class="mode-btn" data-set-mode="corner" title="Pinned Desktop Corner Mini Widget">Corner Widget</button>
-        </div>
-
-        <div class="topbar-actions">
-          <span class="shortcut-hint" title="Global Summon: Ctrl+Space or Opt+Space | Toggle Voice: Cmd+D | Stop: Esc×2">
-            ⌃Space • ⌘D • Esc×2
-          </span>
-          <button id="btn-voice-tts" class="icon-chip active" title="Toggle J.A.R.V.I.S. Spoken Voice">
-            🔊 Voice
-          </button>
-          <button id="btn-open-settings" class="icon-chip" title="AI Brain & HUD Settings">
-            ⚙
-          </button>
-          <button id="btn-hide-window" class="icon-chip danger-hover" title="Minimize to Menu Bar Tray (Ctrl+Space to summon)">
-            ✕
-          </button>
+        <div class="header-controls">
+          <span id="esc-hint" class="esc-hint hidden">esc esc to stop</span>
+          <button id="btn-commands" class="h-btn" title="Endless Commands & Skydive (⌘K / Ctrl+K)">⌘K</button>
+          <button id="btn-attach-screen" class="h-btn" title="Attach Live Screen Capture">🖥</button>
+          <button id="btn-voice-tts" class="h-btn active" title="Toggle Spoken Voice">🔊</button>
+          <button id="btn-settings" class="h-btn" title="Gemini API Key & Settings">⚙</button>
+          <button id="btn-collapse-orb" class="h-btn" title="Collapse to Idle Orb (Esc)">—</button>
         </div>
       </header>
 
-      <!-- In-HUD Notification Toast Banner -->
-      <div id="hud-toast" class="hud-toast hidden">
-        <div class="toast-icon">🔔</div>
-        <div class="toast-body">
-          <div id="toast-title" class="toast-title">J.A.R.V.I.S. Notification</div>
-          <div id="toast-text" class="toast-text">Visual Recon Complete</div>
-        </div>
-        <button id="toast-close" class="toast-close">✕</button>
+      <!-- In-Bubble Toast (e.g. timer / saved file / native notification confirmation) -->
+      <div id="bubble-toast" class="bubble-toast hidden">
+        <span id="toast-msg">Notification sent</span>
+        <button id="toast-close" class="toast-x">✕</button>
       </div>
 
-      <main class="deck-grid">
-        <!-- LEFT COLUMN: ARC REACTOR CORE + TACTICAL CHAT STREAM + SKYDIVE OMNIBAR -->
-        <section class="command-column">
-          <div class="reactor-hero-card">
-            <div class="reactor-canvas-box">
-              <canvas id="arc-canvas-deck" width="108" height="108"></canvas>
-            </div>
-            <div class="reactor-meta">
-              <div class="reactor-topline">
-                <span id="jarvis-state-badge" class="state-badge">SYSTEMS NOMINAL</span>
-                <span id="active-app-badge" class="focus-app-badge">FOCUS: macOS</span>
-              </div>
-              <p id="reactor-status-line" class="reactor-status-line">
-                At your service, sir. Ask me to search for any image, control apps &amp; windows, project screen guides, or press <kbd>⌘K</kbd> for endless commands.
-              </p>
-              <div class="quick-chips">
-                <button class="q-chip accent-cyan" data-quick-prompt="Search for an image of Carina Nebula James Webb">
-                  🖼 Image Search + Notify
-                </button>
-                <button class="q-chip" data-quick-prompt="Capture my screen and inspect active workspace">
-                  👁 Capture Screen
-                </button>
-                <button class="q-chip" data-quick-prompt="Show screen guide at top right for Control Center">
-                  🎯 Screen Guide
-                </button>
-                <button class="q-chip" data-quick-prompt="workshop protocol">
-                  ⚡ Workshop Protocol
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div id="chat-stream" class="chat-stream"></div>
-
-          <form id="command-form-deck" class="omnibar-form" autocomplete="off">
-            <button type="button" id="btn-mic-deck" class="omni-icon-btn" title="Toggle Voice Input (⌘D)">
-              🎤
-            </button>
-            <button type="button" id="btn-attach-screen" class="omni-icon-btn" title="Attach Live Desktop Screen Capture to this Command">
-              🖥
-            </button>
-            <input
-              id="input-deck"
-              class="omni-input"
-              type="text"
-              placeholder="Command J.A.R.V.I.S. (e.g. 'Search for an image of an F-22 Raptor', 'Open Safari', 'Tile window left')…"
-            />
-            <button type="button" id="btn-stop-deck" class="omni-stop-btn hidden" title="Emergency Stop (Double-press Esc)">
-              ⏹ STOP
-            </button>
-            <button type="submit" id="btn-send-deck" class="omni-send-btn">
-              ENGAGE
-            </button>
-          </form>
-        </section>
-
-        <!-- RIGHT COLUMN: MODULAR HUD WIDGET DOCK -->
-        <aside class="widget-dock">
-          <nav class="widget-tabs">
-            <button class="w-tab active" data-widget-tab="commands">
-              🧭 Commands <span id="cmd-count-badge" class="tab-pill">80+</span>
-            </button>
-            <button class="w-tab" data-widget-tab="recon">
-              🖼 Recon <span id="recon-count-badge" class="tab-pill hidden">0</span>
-            </button>
-            <button class="w-tab" data-widget-tab="skydive">
-              🖥 Skydive
-            </button>
-            <button class="w-tab" data-widget-tab="telemetry">
-              ⚡ Core
-            </button>
-          </nav>
-
-          <!-- WIDGET PANEL 1: ENDLESS COMMANDS & PROTOCOL FORGE -->
-          <div id="wpanel-commands" class="widget-panel active">
-            <div class="panel-toolbar">
-              <input
-                id="cmd-search-input"
-                class="panel-search"
-                type="text"
-                placeholder="Search 80+ commands, protocols & installed apps (⌘K)…"
-              />
-              <button id="btn-new-protocol" class="mini-action-btn" title="Create a New Custom Voice/Text Protocol">
-                + Protocol
-              </button>
-            </div>
-            <div id="cmd-category-bar" class="category-bar"></div>
-            <div id="cmd-catalog-list" class="catalog-list"></div>
-          </div>
-
-          <!-- WIDGET PANEL 2: VISUAL RECON IMAGE WIDGET -->
-          <div id="wpanel-recon" class="widget-panel">
-            <form id="recon-quick-form" class="panel-toolbar">
-              <input
-                id="recon-query-input"
-                class="panel-search"
-                type="text"
-                placeholder="Visual Recon image search (auto-notifies on reply)…"
-              />
-              <button type="submit" class="mini-action-btn">Search</button>
-            </form>
-            <div id="recon-notif-banner" class="recon-notif-banner hidden">
-              <span>🔔 Native Desktop Notification sent for image reply</span>
-            </div>
-            <div id="recon-empty" class="empty-widget-state">
-              <div class="empty-orb">🖼</div>
-              <h4>Visual Recon HUD Widget</h4>
-              <p>Ask J.A.R.V.I.S. <em>"Search for an image of…"</em> anywhere. Acquired visuals pin right here and dispatch a native OS Notification automatically.</p>
-              <div class="recon-sample-btns">
-                <button class="mini-action-btn" data-quick-prompt="Search for an image of Tokamak fusion reactor">Fusion Reactor</button>
-                <button class="mini-action-btn" data-quick-prompt="Search for an image of Porsche 911 GT3">Porsche 911 GT3</button>
-                <button class="mini-action-btn" data-quick-prompt="Search for an image of Northern Lights">Aurora Borealis</button>
-              </div>
-            </div>
-            <div id="recon-gallery" class="recon-gallery"></div>
-          </div>
-
-          <!-- WIDGET PANEL 3: SKYDIVE COMPUTER-USE & OVERLAY GUIDE WIDGET -->
-          <div id="wpanel-skydive" class="widget-panel">
-            <div class="skydive-section">
-              <div class="sec-header">
-                <span>LIVE DESKTOP VISION</span>
-                <button id="btn-refresh-screen" class="mini-action-btn">Capture Frame</button>
-              </div>
-              <div id="screen-preview-box" class="screen-preview-box">
-                <span class="screen-placeholder">Click "Capture Frame" or ask "Capture my screen"</span>
-                <img id="screen-preview-img" class="hidden" alt="Live Desktop Preview" />
-              </div>
-            </div>
-
-            <div class="skydive-section">
-              <div class="sec-header"><span>HOLOGRAPHIC SCREEN GUIDE OVERLAY</span></div>
-              <div class="control-pad-4">
-                <button class="pad-btn" data-guide="4,5,APPLE MENU">↖ Apple Menu</button>
-                <button class="pad-btn" data-guide="93,5,CONTROL CENTER">↗ Control Ctr</button>
-                <button class="pad-btn" data-guide="50,48,WORKSPACE TARGET">⌖ Center Lock</button>
-                <button class="pad-btn" data-guide="50,93,APPLICATION DOCK">⬇ macOS Dock</button>
-              </div>
-            </div>
-
-            <div class="skydive-section">
-              <div class="sec-header"><span>WINDOW GEOMETRY &amp; MEDIA</span></div>
-              <div class="control-pad-4">
-                <button class="pad-btn" data-tile="left">◧ Tile Left</button>
-                <button class="pad-btn" data-tile="right">◨ Tile Right</button>
-                <button class="pad-btn" data-tile="maximize">▣ Maximize</button>
-                <button class="pad-btn" data-tile="center">⊡ Center 75%</button>
-              </div>
-              <div class="control-pad-3" style="margin-top: 6px;">
-                <button class="pad-btn" data-media="previous">⏮ Prev</button>
-                <button class="pad-btn" data-media="play_pause">⏯ Play/Pause</button>
-                <button class="pad-btn" data-media="next">⏭ Next</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- WIDGET PANEL 4: ARC CORE & HARDWARE TELEMETRY WIDGET -->
-          <div id="wpanel-telemetry" class="widget-panel">
-            <div class="telemetry-cards">
-              <div class="tele-card highlight">
-                <div class="tele-row">
-                  <span>J.A.R.V.I.S. RUST ENGINE</span>
-                  <strong id="tele-jarvis-mb">-- MB</strong>
-                </div>
-                <div class="tele-sub">Native Tauri v2 minimal memory footprint</div>
-              </div>
-
-              <div class="tele-card">
-                <div class="tele-row">
-                  <span>SYSTEM CPU LOAD</span>
-                  <strong id="tele-cpu">--%</strong>
-                </div>
-                <div class="meter-track"><div id="meter-cpu" class="meter-fill" style="width: 8%;"></div></div>
-              </div>
-
-              <div class="tele-card">
-                <div class="tele-row">
-                  <span>SYSTEM MEMORY</span>
-                  <strong id="tele-ram">-- / -- GB</strong>
-                </div>
-                <div class="meter-track"><div id="meter-ram" class="meter-fill" style="width: 30%;"></div></div>
-              </div>
-
-              <div class="tele-card">
-                <div class="tele-row">
-                  <span>PRIMARY DISK FREE</span>
-                  <strong id="tele-disk">-- GB Free</strong>
-                </div>
-                <div class="tele-sub" id="tele-battery">Power Cells: Scanning…</div>
-              </div>
-
-              <div class="tele-card">
-                <div class="tele-row">
-                  <span>ACTIVE WORKSPACE</span>
-                  <strong id="tele-front-app">macOS</strong>
-                </div>
-                <div class="tele-sub" id="tele-uptime">Uptime: -- hrs</div>
-              </div>
-            </div>
-          </div>
-        </aside>
-      </main>
-    </div>
-
-    <!-- ==================== 2. SKYDIVE FLOATING TOP-CENTER PILL WIDGET ==================== -->
-    <div id="view-pill" class="hud-view hidden">
-      <div class="pill-bar" data-tauri-drag-region>
-        <div class="pill-reactor-drag" data-tauri-drag-region title="Drag Floating Pill Widget">
-          <canvas id="arc-canvas-pill" width="48" height="48"></canvas>
-        </div>
-        <form id="command-form-pill" class="pill-form" autocomplete="off">
-          <input
-            id="input-pill"
-            class="pill-input"
-            type="text"
-            placeholder="Ask J.A.R.V.I.S. or search for an image… (⌘D Voice • Esc×2 Stop)"
-          />
-          <div id="pill-ticker" class="pill-ticker">J.A.R.V.I.S. Online — Standing by, sir.</div>
-        </form>
-        <div class="pill-controls">
-          <button id="btn-mic-pill" class="pill-btn" title="Voice Input (⌘D)">🎤</button>
-          <button id="btn-pill-recon" class="pill-btn hidden" title="View Image Reply in Recon Widget">🖼 <span id="pill-img-count">0</span></button>
-          <button id="btn-stop-pill" class="pill-btn danger hidden" title="Stop (Esc×2)">⏹</button>
-          <button class="pill-btn" data-set-mode="corner" title="Switch to Corner Mini Widget">◳</button>
-          <button class="pill-btn accent" data-set-mode="deck" title="Expand Tactical HUD Deck">⤢</button>
-        </div>
+      <!-- STATE 2: LIVE VOICE WAVEFORM -->
+      <div id="waveform-section" class="waveform-section hidden">
+        <div id="waveform-bars" class="waveform-bars"></div>
+        <div id="interim-quote" class="interim-quote">“Listening… speak your command”</div>
       </div>
-    </div>
 
-    <!-- ==================== 3. DESKTOP CORNER ARC-REACTOR MINI WIDGET ==================== -->
-    <div id="view-corner" class="hud-view hidden">
-      <div class="corner-widget-card" data-tauri-drag-region>
-        <div class="corner-top" data-tauri-drag-region>
-          <span class="corner-title" data-tauri-drag-region>J.A.R.V.I.S. WIDGET</span>
-          <div class="corner-actions">
-            <button class="mini-corner-btn" data-set-mode="pill" title="Skydive Pill">▬</button>
-            <button class="mini-corner-btn accent" data-set-mode="deck" title="Full HUD">⤢</button>
+      <!-- STATES 3 & 4: SCROLLABLE ANSWER / IMAGES / RICH LINK PREVIEWS / EMBEDS -->
+      <div id="answer-section" class="answer-section hidden">
+        <div id="notif-sent-pill" class="notif-sent-pill hidden">
+          <span>🔔 Desktop notification sent</span>
+        </div>
+
+        <div id="answer-text" class="answer-text"></div>
+
+        <!-- 3-Column Visual Recon Grid + Action Chips -->
+        <div id="image-grid-wrap" class="image-grid-wrap hidden">
+          <div id="image-grid" class="image-grid"></div>
+          <div id="image-action-chips" class="action-chips">
+            <button id="chip-save-top" class="a-chip">Save</button>
+            <button id="chip-open-src" class="a-chip">Open source</button>
+            <button id="chip-more-like" class="a-chip">More like this</button>
           </div>
         </div>
-        <div class="corner-body">
-          <canvas id="arc-canvas-corner" width="76" height="76"></canvas>
-          <div class="corner-stats">
-            <div class="c-stat"><span>CPU</span><strong id="c-cpu">--%</strong></div>
-            <div class="c-stat"><span>RAM</span><strong id="c-ram">--%</strong></div>
-            <div class="c-stat"><span>JARVIS</span><strong id="c-jarvis">--MB</strong></div>
-            <div class="c-stat"><span>APP</span><strong id="c-app">macOS</strong></div>
+
+        <!-- Rich Link Preview & YouTube/Spotify Embed Cards -->
+        <div id="embeds-stack" class="embeds-stack hidden"></div>
+
+        <!-- Live Captured Screen Preview -->
+        <div id="screen-card" class="screen-card hidden">
+          <img id="screen-card-img" src="" alt="Captured Workspace Screen" />
+        </div>
+
+        <!-- Local Files Found (Spotlight / Windows Index) -->
+        <div id="files-stack" class="files-stack hidden"></div>
+
+        <!-- Executed Tool Traces -->
+        <div id="traces-strip" class="traces-strip hidden"></div>
+      </div>
+
+      <!-- INLINE DRAWER: ENDLESS COMMANDS & SKYDIVE CONTROLS -->
+      <div id="drawer-commands" class="inline-drawer hidden">
+        <div class="drawer-head">
+          <span>COMMANDS &amp; SKYDIVE CONTROLS</span>
+          <div class="drawer-head-right">
+            <span id="mini-tele-pill" class="mini-tele-pill">CPU --% · -- MB</span>
+            <button id="btn-open-proto" class="mini-pill-btn">+ Protocol</button>
+            <button id="btn-close-commands" class="h-btn">✕</button>
           </div>
         </div>
-        <form id="command-form-corner" class="corner-form" autocomplete="off">
-          <button type="button" id="btn-mic-corner" class="mini-corner-btn" title="Voice (⌘D)">🎤</button>
-          <input id="input-corner" type="text" placeholder="Quick command or image search…" />
-          <button type="submit" class="mini-corner-btn accent">➤</button>
+
+        <input
+          id="cmd-search-input"
+          class="drawer-search"
+          type="text"
+          placeholder="Filter 80+ commands, protocols &amp; installed apps…"
+        />
+
+        <div class="skydive-quick-row">
+          <button class="sky-btn" data-quick-prompt="Capture my screen and inspect active workspace">👁 Screen</button>
+          <button class="sky-btn" data-guide="93,5,CONTROL CENTER">↗ Guide</button>
+          <button class="sky-btn" data-tile="left">◧ Left</button>
+          <button class="sky-btn" data-tile="right">◨ Right</button>
+          <button class="sky-btn" data-tile="maximize">▣ Max</button>
+          <button class="sky-btn" data-media="play_pause">⏯ Play</button>
+        </div>
+
+        <div id="cmd-category-bar" class="cmd-category-bar"></div>
+        <div id="cmd-catalog-list" class="cmd-catalog-list"></div>
+      </div>
+
+      <!-- INLINE DRAWER: GEMINI API & SETTINGS -->
+      <div id="drawer-settings" class="inline-drawer hidden">
+        <div class="drawer-head">
+          <span>GEMINI AI &amp; WIDGET SETTINGS</span>
+          <button id="btn-close-settings" class="h-btn">✕</button>
+        </div>
+        <form id="settings-form" class="settings-form">
+          <label class="field">
+            <span>Gemini API Key (Recommended for instant AI answers)</span>
+            <input id="set-apikey" type="password" placeholder="Paste Gemini key (AIza…) or leave blank for built-in mode" />
+          </label>
+          <div class="field-row-2">
+            <label class="field">
+              <span>Provider</span>
+              <select id="set-provider">
+                <option value="gemini">Google Gemini (Fast)</option>
+                <option value="auto">Auto-Detect Key</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic Claude</option>
+                <option value="ollama">Local Ollama</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Model</span>
+              <input id="set-model" type="text" placeholder="gemini-2.5-flash" />
+            </label>
+          </div>
+          <div class="field-row-2">
+            <label class="field">
+              <span>Spoken Voice</span>
+              <input id="set-voice-name" type="text" placeholder="Daniel / George" />
+            </label>
+            <label class="field">
+              <span>Ollama URL</span>
+              <input id="set-ollama-url" type="text" placeholder="http://127.0.0.1:11434" />
+            </label>
+          </div>
+          <div class="checks-grid">
+            <label class="chk"><input id="set-img-notif" type="checkbox" checked /><span>Notify on image reply</span></label>
+            <label class="chk"><input id="set-voice-on" type="checkbox" checked /><span>Spoken voice</span></label>
+            <label class="chk"><input id="set-aot" type="checkbox" checked /><span>Always on top</span></label>
+            <label class="chk"><input id="set-shell" type="checkbox" checked /><span>Shell commands ($ )</span></label>
+          </div>
+          <button type="submit" class="primary-pill-btn">Save Configuration</button>
         </form>
       </div>
-    </div>
+
+      <!-- INLINE DRAWER: PROTOCOL FORGE -->
+      <div id="drawer-protocol" class="inline-drawer hidden">
+        <div class="drawer-head">
+          <span>NEW CUSTOM PROTOCOL</span>
+          <button id="btn-close-proto" class="h-btn">✕</button>
+        </div>
+        <form id="proto-form" class="settings-form">
+          <div class="field-row-2">
+            <label class="field">
+              <span>Name</span>
+              <input id="proto-name" type="text" required placeholder="Morning Recon" />
+            </label>
+            <label class="field">
+              <span>Trigger Phrase</span>
+              <input id="proto-trigger" type="text" required placeholder="morning recon" />
+            </label>
+          </div>
+          <div class="field-row-2">
+            <label class="field">
+              <span>Action</span>
+              <select id="proto-kind">
+                <option value="image_search">Search Image + Notify</option>
+                <option value="open_app">Launch App</option>
+                <option value="open_url">Open URL</option>
+                <option value="shell">Shell / PowerShell</option>
+                <option value="volume">Set Volume (0-100)</option>
+                <option value="screen_guide">Screen Guide</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Target / Query</span>
+              <input id="proto-value" type="text" required placeholder="SpaceX Starship" />
+            </label>
+          </div>
+          <label class="field">
+            <span>Spoken Reply</span>
+            <input id="proto-reply" type="text" required placeholder="Executing custom protocol, sir." />
+          </label>
+          <button type="submit" class="primary-pill-btn">Add Protocol</button>
+        </form>
+      </div>
+
+      <!-- COMPACT OMNIBAR FOOTER -->
+      <form id="bubble-form" class="bubble-form" autocomplete="off">
+        <button type="button" id="btn-mic" class="omni-btn" title="Voice Input (⌘D / Ctrl+D)">🎤</button>
+        <input
+          id="bubble-input"
+          class="bubble-input"
+          type="text"
+          placeholder="Ask J.A.R.V.I.S., search images, or paste a link…"
+        />
+        <button type="button" id="btn-stop" class="stop-btn hidden" title="Stop (Esc × 2)">⏹</button>
+        <button type="submit" id="btn-send" class="send-btn" title="Send">↑</button>
+      </form>
+
+      <!-- SUBTLE INLINE GEMINI KEY SETUP BANNER (Shown only if no API key configured) -->
+      <div id="gemini-setup-strip" class="gemini-setup-strip hidden">
+        <span>✨ Add Gemini API key for full AI reasoning</span>
+        <button id="btn-quick-gemini" type="button" class="setup-link-btn">Configure →</button>
+      </div>
+    </section>
   </div>
 
-  <!-- ==================== FULL-RES IMAGE RECON LIGHTBOX MODAL ==================== -->
+  <!-- FULL-RESOLUTION IMAGE LIGHTBOX -->
   <div id="modal-lightbox" class="modal-backdrop hidden">
-    <div class="modal-card lightbox-card">
-      <div class="modal-header">
-        <h3 id="lb-title">Visual Recon Preview</h3>
-        <button id="lb-close" class="icon-chip">✕</button>
+    <div class="lightbox-card">
+      <div class="lb-top">
+        <span id="lb-title" class="lb-title">Visual Preview</span>
+        <button id="lb-close" class="h-btn">✕</button>
       </div>
-      <div class="lb-image-stage">
-        <img id="lb-img" src="" alt="Recon Full Preview" />
+      <div class="lb-stage">
+        <img id="lb-img" src="" alt="Full Resolution Visual" />
       </div>
-      <div class="lb-footer">
-        <span id="lb-meta" class="lb-meta">Provider</span>
-        <div class="lb-actions">
-          <button id="lb-save" class="omni-send-btn">⬇ Save to Downloads</button>
-          <button id="lb-open-src" class="icon-chip">↗ Open Source</button>
+      <div class="lb-bottom">
+        <span id="lb-meta" class="lb-meta">Source</span>
+        <div class="lb-acts">
+          <button id="lb-save" class="a-chip">⬇ Save</button>
+          <button id="lb-open-src" class="a-chip">↗ Open source</button>
         </div>
       </div>
-    </div>
-  </div>
-
-  <!-- ==================== SETTINGS MODAL ==================== -->
-  <div id="modal-settings" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h3>J.A.R.V.I.S. // NEURAL &amp; HUD CONFIGURATION</h3>
-        <button id="settings-close" class="icon-chip">✕</button>
-      </div>
-      <form id="settings-form" class="modal-form">
-        <label>
-          <span>AI Neural Provider (Works offline automatically if blank!)</span>
-          <select id="set-provider">
-            <option value="auto">Auto (Stark Tactical Core + Auto-Detect Env Keys)</option>
-            <option value="gemini">Google Gemini (Tool-Calling + Screen Vision)</option>
-            <option value="openai">OpenAI (GPT-4o / Skydive Vision)</option>
-            <option value="anthropic">Anthropic Claude (Tool-Calling + Vision)</option>
-            <option value="ollama">Local Ollama (100% Private Local LLM)</option>
-          </select>
-        </label>
-        <label>
-          <span>API Key (Optional — leave blank for built-in Stark Tactical Engine)</span>
-          <input id="set-apikey" type="password" placeholder="AIza... / sk-..." />
-        </label>
-        <div class="form-row-2">
-          <label>
-            <span>Model Override (Optional)</span>
-            <input id="set-model" type="text" placeholder="gemini-2.5-flash / gpt-4o-mini / llama3.2" />
-          </label>
-          <label>
-            <span>Voice Persona (macOS TTS)</span>
-            <input id="set-voice-name" type="text" placeholder="Daniel" />
-          </label>
-        </div>
-        <div class="toggles-grid">
-          <label class="check-row">
-            <input id="set-img-notif" type="checkbox" checked />
-            <span>Send Desktop Notification when replying with an image</span>
-          </label>
-          <label class="check-row">
-            <input id="set-voice-on" type="checkbox" checked />
-            <span>Enable spoken J.A.R.V.I.S. voice synthesis</span>
-          </label>
-          <label class="check-row">
-            <input id="set-aot" type="checkbox" checked />
-            <span>Keep HUD Widget Always-On-Top</span>
-          </label>
-          <label class="check-row">
-            <input id="set-shell" type="checkbox" checked />
-            <span>Allow Workshop Shell (`$ cmd`) automation</span>
-          </label>
-        </div>
-        <div class="modal-actions">
-          <button type="submit" class="omni-send-btn">SAVE CONFIGURATION</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- ==================== CUSTOM STARK PROTOCOL FORGE MODAL ==================== -->
-  <div id="modal-protocol" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h3>FORGE NEW STARK PROTOCOL COMMAND</h3>
-        <button id="proto-close" class="icon-chip">✕</button>
-      </div>
-      <form id="proto-form" class="modal-form">
-        <div class="form-row-2">
-          <label>
-            <span>Protocol Title</span>
-            <input id="proto-name" type="text" required placeholder="e.g. Morning Recon Briefing" />
-          </label>
-          <label>
-            <span>Voice / Text Trigger Phrase</span>
-            <input id="proto-trigger" type="text" required placeholder="e.g. morning recon" />
-          </label>
-        </div>
-        <div class="form-row-2">
-          <label>
-            <span>Action Type</span>
-            <select id="proto-kind">
-              <option value="image_search">Search Image + Pin Widget + Notify</option>
-              <option value="open_app">Launch Desktop Application</option>
-              <option value="open_url">Open Web URL</option>
-              <option value="shell">Run Shell / PowerShell Command</option>
-              <option value="applescript">Run OS Automation Script (AppleScript / PowerShell)</option>
-              <option value="volume">Set Audio Volume (0-100)</option>
-              <option value="screen_guide">Project Holographic Screen Guide</option>
-            </select>
-          </label>
-          <label>
-            <span>Action Parameter / Target</span>
-            <input id="proto-value" type="text" required placeholder="e.g. SpaceX Starship / Safari / https://..." />
-          </label>
-        </div>
-        <label>
-          <span>J.A.R.V.I.S. Spoken Confirmation</span>
-          <input id="proto-reply" type="text" required placeholder="Right away, sir. Executing custom protocol." />
-        </label>
-        <div class="modal-actions">
-          <button type="submit" class="omni-send-btn">ADD TO COMMAND MATRIX</button>
-        </div>
-      </form>
     </div>
   </div>
 

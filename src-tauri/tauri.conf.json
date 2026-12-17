@@ -12,19 +12,19 @@
     "windows": [
       {
         "label": "main",
-        "title": "J.A.R.V.I.S. Tactical HUD",
+        "title": "J.A.R.V.I.S. Skydive Widget",
         "url": "index.html",
-        "width": 1020,
-        "height": 700,
-        "minWidth": 290,
-        "minHeight": 76,
+        "width": 440,
+        "height": 220,
+        "minWidth": 210,
+        "minHeight": 110,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
         "resizable": true,
         "shadow": false,
         "visible": true,
-        "center": true
+        "center": false
       }
     ],
     "security": {

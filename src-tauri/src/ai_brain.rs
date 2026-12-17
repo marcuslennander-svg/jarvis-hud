@@ -2,18 +2,22 @@ use crate::commands_engine::{
     self, ActionExecutionTrace, AssistantTurnResult,
 };
 use crate::image_search::{self, ImageResult};
+use crate::link_embeds::{self, LinkEmbed};
 use crate::notifications;
 use crate::state::{AppState, ChatHistoryEntry, JarvisSettings};
 use crate::telemetry::TelemetryMonitor;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 #[derive(Debug, Deserialize)]
 struct LlmEnvelope {
     #[serde(default)]
     actions: Vec<LlmToolCall>,
+    #[serde(default)]
+    links: Vec<String>,
     #[serde(default)]
     final_reply: String,
 }
@@ -33,6 +37,7 @@ pub async fn process_user_turn(
     prompt: String,
     attach_screen: bool,
 ) -> Result<AssistantTurnResult, String> {
+    let started = Instant::now();
     let start_gen = state.current_generation();
     let trimmed = prompt.trim().to_string();
     if trimmed.is_empty() {
@@ -45,12 +50,13 @@ pub async fn process_user_turn(
         .map(|s| s.clone())
         .unwrap_or_default();
 
+    let normalized_lower = normalize_command(&trimmed);
     let detected_img_query = image_search::detect_image_search_intent(&trimmed);
     let wants_screen = attach_screen
-        || trimmed.to_lowercase().contains("my screen")
-        || trimmed.to_lowercase().contains("capture screen")
-        || trimmed.to_lowercase().contains("on my display")
-        || trimmed.to_lowercase().contains("what am i looking at");
+        || normalized_lower.contains("my screen")
+        || normalized_lower.contains("capture screen")
+        || normalized_lower.contains("on my display")
+        || normalized_lower.contains("what am i looking at");
 
     let mut screen_data_url: Option<String> = None;
     if wants_screen {
@@ -70,6 +76,9 @@ pub async fn process_user_turn(
             .cloned()
     });
 
+    let active_llm = resolve_active_llm(&settings);
+    let mut llm_links: Vec<String> = Vec::new();
+
     let mut turn_result = if let Some(proto) = matched_protocol {
         let (imgs, traces) = commands_engine::execute_protocol(app, state, &proto).await;
         let has_img_step = proto.steps.iter().any(|s| s.kind == "image_search");
@@ -79,12 +88,95 @@ pub async fn process_user_turn(
             asked_for_image: detected_img_query.is_some() || has_img_step,
             notification_sent: false,
             images: imgs,
+            embeds: Vec::new(),
+            elapsed_ms: 0,
             screen_capture_data_url: screen_data_url,
             files_found: Vec::new(),
             traces,
         }
-    } else if let Some((provider, api_key, model)) = resolve_active_llm(&settings) {
-        // 2. Full LLM Agent Brain with Tool-Calling + Screen Vision
+    } else if !wants_screen && is_fast_local_command(&trimmed, &normalized_lower) {
+        // 2. Deterministic OS & utility actions execute locally in <50ms even when Gemini is configured
+        run_local_tactical_router(
+            app,
+            state,
+            telemetry,
+            &trimmed,
+            None,
+            screen_data_url,
+        )
+        .await
+    } else if let Some(ref img_query) = detected_img_query {
+        // 3. Explicit Image Search: run live multi-source image search + fast LLM caption concurrently!
+        if let Some((ref provider, ref api_key, ref model)) = active_llm {
+            let search_fut = image_search::search_images(&state.http_client, img_query, 6);
+            let caption_sys = "You are J.A.R.V.I.S. Respond in 1-2 crisp, helpful sentences about what the user is searching an image for. Address the user naturally as 'sir'. Plain text only, no JSON.";
+            let caption_user = format!("User asked to search for images of: {}", img_query);
+            let caption_fut = tokio::time::timeout(
+                Duration::from_millis(3500),
+                call_llm_provider_text(
+                    &state.http_client,
+                    provider,
+                    api_key,
+                    model,
+                    &settings.ollama_url,
+                    caption_sys,
+                    &caption_user,
+                ),
+            );
+            let (search_res, caption_res) = tokio::join!(search_fut, caption_fut);
+            let images = search_res.unwrap_or_default();
+            let count = images.len();
+            let caption = caption_res
+                .ok()
+                .and_then(|r| r.ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if count > 0 {
+                        format!(
+                            "Here are {} visual results for \"{}\", sir.",
+                            count, img_query
+                        )
+                    } else {
+                        format!("No unobstructed imagery matched \"{}\", sir.", img_query)
+                    }
+                });
+            let traces = vec![ActionExecutionTrace {
+                tool: "search_images".into(),
+                summary: format!("Visual Recon '{}' ({} images)", img_query, count),
+                status: if count > 0 { "ok".into() } else { "warn".into() },
+            }];
+            AssistantTurnResult {
+                reply: caption,
+                mode_used: format!("Visual Recon • {} ({})", provider.to_uppercase(), model),
+                asked_for_image: true,
+                notification_sent: false,
+                images,
+                embeds: Vec::new(),
+                elapsed_ms: 0,
+                screen_capture_data_url: screen_data_url,
+                files_found: Vec::new(),
+                traces,
+            }
+        } else {
+            run_local_tactical_router(
+                app,
+                state,
+                telemetry,
+                &trimmed,
+                detected_img_query.clone(),
+                screen_data_url,
+            )
+            .await
+        }
+    } else if let Some((provider, api_key, model)) = active_llm {
+        // 4. Full LLM Agent Brain (Gemini 2.5 Flash default) with Tool-Calling + Screen Vision + History
+        let recent_history: Vec<ChatHistoryEntry> = state
+            .history
+            .lock()
+            .map(|h| h.iter().rev().take(6).cloned().collect::<Vec<_>>().into_iter().rev().collect())
+            .unwrap_or_default();
+
         match run_llm_agent_turn(
             app,
             state,
@@ -94,15 +186,16 @@ pub async fn process_user_turn(
             &model,
             &settings,
             &trimmed,
+            &recent_history,
             screen_data_url.clone(),
         )
         .await
         {
-            Ok(mut res) => {
+            Ok((mut res, extra_links)) => {
+                llm_links = extra_links;
                 if detected_img_query.is_some() {
                     res.asked_for_image = true;
                 }
-                // Guarantee image results if user explicitly asked to search for an image and LLM didn't call the tool
                 if res.asked_for_image && res.images.is_empty() {
                     if let Some(ref q) = detected_img_query {
                         if let Ok(found) =
@@ -120,7 +213,6 @@ pub async fn process_user_turn(
                 res
             }
             Err(_llm_err) => {
-                // Graceful fallback to local Stark Tactical Engine so JARVIS never fails
                 run_local_tactical_router(
                     app,
                     state,
@@ -133,7 +225,7 @@ pub async fn process_user_turn(
             }
         }
     } else {
-        // 3. Built-in Zero-Key Stark Tactical Router (instant native commands + live web APIs)
+        // 5. Built-in Zero-Key Stark Tactical Router (instant native commands + live web APIs)
         run_local_tactical_router(
             app,
             state,
@@ -153,6 +245,8 @@ pub async fn process_user_turn(
             asked_for_image: false,
             notification_sent: false,
             images: Vec::new(),
+            embeds: Vec::new(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
             screen_capture_data_url: None,
             files_found: Vec::new(),
             traces: vec![ActionExecutionTrace {
@@ -168,6 +262,16 @@ pub async fn process_user_turn(
         let md_imgs = image_search::extract_markdown_images(&turn_result.reply);
         if !md_imgs.is_empty() {
             turn_result.images = md_imgs;
+        }
+    }
+
+    // Resolve rich link preview & embed cards (YouTube, Spotify, OG articles) from LLM links, reply text, or pasted URLs
+    if turn_result.embeds.is_empty() {
+        let mut urls = llm_links;
+        urls.extend(link_embeds::extract_urls(&turn_result.reply));
+        urls.extend(link_embeds::extract_urls(&trimmed));
+        if !urls.is_empty() {
+            turn_result.embeds = link_embeds::resolve_embeds(&state.http_client, urls).await;
         }
     }
 
@@ -210,8 +314,85 @@ pub async fn process_user_turn(
 
     // Speak JARVIS's reply asynchronously
     commands_engine::speak_text(state, &turn_result.reply);
+    turn_result.elapsed_ms = started.elapsed().as_millis() as u64;
 
     Ok(turn_result)
+}
+
+fn normalize_command(raw: &str) -> String {
+    raw.trim()
+        .to_lowercase()
+        .trim_start_matches("hey jarvis")
+        .trim_start_matches("ok jarvis")
+        .trim_start_matches("jarvis")
+        .trim_start_matches([',', ':', '-', ' '])
+        .to_string()
+}
+
+fn is_fast_local_command(raw: &str, lower: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("$ ") || trimmed.starts_with("shell: ") {
+        return true;
+    }
+    if lower.starts_with("open ")
+        || lower.starts_with("launch ")
+        || lower.starts_with("start ")
+        || lower.starts_with("quit ")
+        || lower.starts_with("close app ")
+        || lower.starts_with("tile ")
+        || lower.starts_with("maximize")
+        || lower.starts_with("center ")
+        || lower.starts_with("calculate ")
+        || lower.starts_with("compute ")
+        || lower.starts_with("point to ")
+        || lower.starts_with("highlight ")
+        || lower.starts_with("search google for ")
+        || lower.starts_with("search youtube for ")
+        || lower.starts_with("search github for ")
+    {
+        return true;
+    }
+    if lower.contains("screen guide")
+        || lower.contains("overlay guide")
+        || lower.contains("mission control")
+        || lower.contains("task view")
+        || lower.contains("show desktop")
+        || lower.contains("clear desktop")
+        || lower.contains("dark mode")
+        || lower.contains("light mode")
+        || lower == "mute"
+        || lower == "unmute"
+        || lower.contains("mute volume")
+        || lower.contains("unmute volume")
+        || lower.contains("set volume")
+        || lower.contains("volume up")
+        || lower.contains("volume down")
+        || lower.contains("sleep display")
+        || lower.contains("play pause")
+        || lower == "play music"
+        || lower == "pause music"
+        || lower == "toggle music"
+        || lower.contains("next track")
+        || lower.contains("previous track")
+        || lower.contains("what song")
+        || lower.contains("now playing")
+        || lower.contains("set a timer")
+        || lower.starts_with("timer ")
+        || lower.contains("recent files in downloads")
+        || lower.contains("recent downloads")
+        || lower.contains("inspect clipboard")
+        || lower.contains("generate a uuid")
+        || lower.contains("generate a secure password")
+        || lower.contains("listening tcp ports")
+        || lower == "ports"
+    {
+        return true;
+    }
+    // Bare pasted URL -> instant rich link preview / YouTube / Spotify embed card
+    if (trimmed.starts_with("https://") || trimmed.starts_with("http://")) && !trimmed.contains(' ') {
+        return true;
+    }
+    false
 }
 
 fn resolve_active_llm(settings: &JarvisSettings) -> Option<(String, String, String)> {
@@ -308,12 +489,13 @@ async fn run_llm_agent_turn(
     model: &str,
     settings: &JarvisSettings,
     user_prompt: &str,
+    history: &[ChatHistoryEntry],
     mut screen_data_url: Option<String>,
-) -> Result<AssistantTurnResult, String> {
+) -> Result<(AssistantTurnResult, Vec<String>), String> {
     let snap = telemetry.snapshot();
     let os_label = if cfg!(target_os = "windows") { "Windows 10/11" } else { "macOS" };
     let system_prompt = format!(
-        r#"You are J.A.R.V.I.S. (Just A Rather Very Intelligent System), Tony Stark's refined British tactical AI assistant running natively on {} with Skydive computer-use capabilities.
+        r#"You are J.A.R.V.I.S. (Just A Rather Very Intelligent System), Tony Stark's refined, super-fast tactical AI assistant running natively on {} inside a floating Skydive-style top-center bubble widget.
 Live System Telemetry: CPU {:.1}%, RAM {:.1}/{:.1} GB, Jarvis Footprint {:.1} MB, Frontmost App: "{}".
 
 Respond ONLY with a valid JSON object matching this schema (no markdown fences around JSON):
@@ -321,25 +503,28 @@ Respond ONLY with a valid JSON object matching this schema (no markdown fences a
   "actions": [
     {{ "tool": "<tool_name>", "args": {{ ... }} }}
   ],
-  "final_reply": "<concise, witty, helpful J.A.R.V.I.S. response addressing the user as 'sir' naturally>"
+  "links": ["https://..."],
+  "final_reply": "<concise, punchy J.A.R.V.I.S. reply fit for a compact floating bubble — address user naturally as 'sir'>"
 }}
 
-Available tools you may include in `actions` (0 to 4 actions):
-- "search_images": {{ "query": "search terms" }} -> REQUIRED whenever the user asks to search, find, show, or pull up images/pictures/photos/schematics!
-- "capture_screen": {{}} -> Captures live desktop display.
-- "screen_guide": {{ "x_pct": 50, "y_pct": 50, "label": "Target Label" }} -> Projects a holographic HUD targeting reticle onto the user's screen (0-100% coordinates) to visually guide them like OpenAI Skydive!
-- "control_app": {{ "app": "Safari", "action": "open" | "quit" | "hide" }}
-- "manage_window": {{ "action": "left" | "right" | "maximize" | "center" | "mission_control" | "show_desktop" }}
-- "system_control": {{ "action": "set_volume" | "volume_up" | "volume_down" | "mute" | "unmute" | "dark_mode_toggle" | "dark_mode_on" | "dark_mode_off" | "sleep_display" | "screensaver" | "network_info" | "top_processes" | "listening_ports" | "battery_report" | "disk_report", "value": "50" }}
-- "media_control": {{ "action": "play_pause" | "next" | "previous" | "now_playing" }}
-- "search_files": {{ "query": "invoice", "recent_downloads": false }}
-- "clipboard": {{ "action": "read" | "uuid" | "password" }}
-- "set_timer": {{ "seconds": 60, "label": "Focus" }}
-- "weather": {{ "location": "" }}
-- "wikipedia": {{ "topic": "Quantum mechanics" }}
-- "calculate": {{ "expression": "sqrt(144) * 3" }}
-- "run_applescript": {{ "script": "tell application \"Finder\" to ..." }}
-- "run_shell": {{ "command": "uname -a" }}
+Guidelines:
+- Whenever useful references, documentation, articles, Spotify tracks, or YouTube videos enrich the answer, include 1-3 real URLs in `"links"` so the bubble renders rich preview & embed cards.
+- Available tools in `actions` (0 to 4 actions):
+  - "search_images": {{ "query": "search terms" }} -> REQUIRED whenever the user asks to search, find, show, or pull up images/pictures/photos/schematics!
+  - "capture_screen": {{}} -> Captures live desktop display.
+  - "screen_guide": {{ "x_pct": 50, "y_pct": 50, "label": "Target Label" }} -> Projects a holographic HUD targeting reticle onto the user's screen (0-100% coordinates).
+  - "control_app": {{ "app": "Safari", "action": "open" | "quit" | "hide" }}
+  - "manage_window": {{ "action": "left" | "right" | "maximize" | "center" | "mission_control" | "show_desktop" }}
+  - "system_control": {{ "action": "set_volume" | "volume_up" | "volume_down" | "mute" | "unmute" | "dark_mode_toggle" | "dark_mode_on" | "dark_mode_off" | "sleep_display" | "screensaver" | "network_info" | "top_processes" | "listening_ports" | "battery_report" | "disk_report", "value": "50" }}
+  - "media_control": {{ "action": "play_pause" | "next" | "previous" | "now_playing" }}
+  - "search_files": {{ "query": "invoice", "recent_downloads": false }}
+  - "clipboard": {{ "action": "read" | "uuid" | "password" }}
+  - "set_timer": {{ "seconds": 60, "label": "Focus" }}
+  - "weather": {{ "location": "" }}
+  - "wikipedia": {{ "topic": "Quantum mechanics" }}
+  - "calculate": {{ "expression": "sqrt(144) * 3" }}
+  - "run_applescript": {{ "script": "tell application \"Finder\" to ..." }}
+  - "run_shell": {{ "command": "uname -a" }}
 "#,
         os_label,
         snap.cpu_usage_pct,
@@ -357,7 +542,9 @@ Available tools you may include in `actions` (0 to 4 actions):
         &settings.ollama_url,
         &system_prompt,
         user_prompt,
+        history,
         screen_data_url.as_deref(),
+        true,
     )
     .await?;
 
@@ -416,27 +603,37 @@ Available tools you may include in `actions` (0 to 4 actions):
             reply = format!("{}\n\n{}", reply, observations.join("\n"));
         }
 
-        Ok(AssistantTurnResult {
-            reply,
-            mode_used: format!("{} ({})", provider.to_uppercase(), model),
-            asked_for_image,
-            notification_sent: false,
-            images,
-            screen_capture_data_url: screen_data_url,
-            files_found,
-            traces,
-        })
+        Ok((
+            AssistantTurnResult {
+                reply,
+                mode_used: format!("{} ({})", provider.to_uppercase(), model),
+                asked_for_image,
+                notification_sent: false,
+                images,
+                embeds: Vec::new(),
+                elapsed_ms: 0,
+                screen_capture_data_url: screen_data_url,
+                files_found,
+                traces,
+            },
+            env.links,
+        ))
     } else {
-        Ok(AssistantTurnResult {
-            reply: raw_text.trim().to_string(),
-            mode_used: format!("{} ({})", provider.to_uppercase(), model),
-            asked_for_image: false,
-            notification_sent: false,
-            images,
-            screen_capture_data_url: screen_data_url,
-            files_found,
-            traces,
-        })
+        Ok((
+            AssistantTurnResult {
+                reply: raw_text.trim().to_string(),
+                mode_used: format!("{} ({})", provider.to_uppercase(), model),
+                asked_for_image: false,
+                notification_sent: false,
+                images,
+                embeds: Vec::new(),
+                elapsed_ms: 0,
+                screen_capture_data_url: screen_data_url,
+                files_found,
+                traces,
+            },
+            Vec::new(),
+        ))
     }
 }
 
@@ -561,6 +758,30 @@ async fn execute_single_tool(
     }
 }
 
+async fn call_llm_provider_text(
+    client: &reqwest::Client,
+    provider: &str,
+    api_key: &str,
+    model: &str,
+    ollama_url: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String, String> {
+    call_llm_provider(
+        client,
+        provider,
+        api_key,
+        model,
+        ollama_url,
+        system_prompt,
+        user_prompt,
+        &[],
+        None,
+        false,
+    )
+    .await
+}
+
 async fn call_llm_provider(
     client: &reqwest::Client,
     provider: &str,
@@ -569,7 +790,9 @@ async fn call_llm_provider(
     ollama_url: &str,
     system_prompt: &str,
     user_prompt: &str,
+    history: &[ChatHistoryEntry],
     screen_data_url: Option<&str>,
+    json_mode: bool,
 ) -> Result<String, String> {
     match provider {
         "gemini" => {
@@ -577,6 +800,14 @@ async fn call_llm_provider(
                 "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
                 model, api_key
             );
+            let mut contents: Vec<Value> = history
+                .iter()
+                .map(|h| {
+                    let role = if h.role == "assistant" { "model" } else { "user" };
+                    json!({ "role": role, "parts": [{ "text": h.content }] })
+                })
+                .collect();
+
             let mut parts = vec![json!({ "text": user_prompt })];
             if let Some(data_url) = screen_data_url {
                 if let Some(b64) = data_url.strip_prefix("data:image/jpeg;base64,") {
@@ -588,12 +819,40 @@ async fn call_llm_provider(
                     }));
                 }
             }
+            contents.push(json!({ "role": "user", "parts": parts }));
+
+            let mut gen_cfg = json!({ "temperature": 0.3 });
+            if json_mode {
+                gen_cfg["responseMimeType"] = json!("application/json");
+            }
+            let use_thinking_zero = model.starts_with("gemini-2.5-flash");
+            if use_thinking_zero {
+                gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+            }
+
             let body = json!({
                 "system_instruction": { "parts": [{ "text": system_prompt }] },
-                "contents": [{ "role": "user", "parts": parts }],
-                "generationConfig": { "responseMimeType": "application/json", "temperature": 0.3 }
+                "contents": contents,
+                "generationConfig": gen_cfg
             });
-            let resp = client.post(&url).json(&body).send().await.map_err(|e| e.to_string())?;
+            let mut resp = client.post(&url).json(&body).send().await.map_err(|e| e.to_string())?;
+            if resp.status().as_u16() == 400 && use_thinking_zero {
+                let mut fallback_cfg = json!({ "temperature": 0.3 });
+                if json_mode {
+                    fallback_cfg["responseMimeType"] = json!("application/json");
+                }
+                let fallback_body = json!({
+                    "system_instruction": { "parts": [{ "text": system_prompt }] },
+                    "contents": contents,
+                    "generationConfig": fallback_cfg
+                });
+                resp = client
+                    .post(&url)
+                    .json(&fallback_body)
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
             if !resp.status().is_success() {
                 return Err(format!("Gemini HTTP {}", resp.status()));
             }
@@ -609,6 +868,10 @@ async fn call_llm_provider(
                 .ok_or_else(|| "Empty Gemini response".into())
         }
         "openai" => {
+            let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_prompt })];
+            for h in history {
+                messages.push(json!({ "role": h.role, "content": h.content }));
+            }
             let mut user_content = vec![json!({ "type": "text", "text": user_prompt })];
             if let Some(data_url) = screen_data_url {
                 user_content.push(json!({
@@ -616,15 +879,16 @@ async fn call_llm_provider(
                     "image_url": { "url": data_url }
                 }));
             }
-            let body = json!({
+            messages.push(json!({ "role": "user", "content": user_content }));
+
+            let mut body = json!({
                 "model": model,
-                "response_format": { "type": "json_object" },
-                "messages": [
-                    { "role": "system", "content": system_prompt },
-                    { "role": "user", "content": user_content }
-                ],
+                "messages": messages,
                 "temperature": 0.3
             });
+            if json_mode {
+                body["response_format"] = json!({ "type": "json_object" });
+            }
             let resp = client
                 .post("https://api.openai.com/v1/chat/completions")
                 .bearer_auth(api_key)
@@ -645,6 +909,10 @@ async fn call_llm_provider(
                 .ok_or_else(|| "Empty OpenAI response".into())
         }
         "anthropic" => {
+            let mut messages: Vec<Value> = history
+                .iter()
+                .map(|h| json!({ "role": h.role, "content": h.content }))
+                .collect();
             let mut content = Vec::new();
             if let Some(data_url) = screen_data_url {
                 if let Some(b64) = data_url.strip_prefix("data:image/jpeg;base64,") {
@@ -655,11 +923,12 @@ async fn call_llm_provider(
                 }
             }
             content.push(json!({ "type": "text", "text": user_prompt }));
+            messages.push(json!({ "role": "user", "content": content }));
             let body = json!({
                 "model": model,
                 "max_tokens": 1024,
                 "system": system_prompt,
-                "messages": [{ "role": "user", "content": content }]
+                "messages": messages
             });
             let resp = client
                 .post("https://api.anthropic.com/v1/messages")
@@ -683,21 +952,25 @@ async fn call_llm_provider(
         "ollama" => {
             let base = ollama_url.trim_end_matches('/');
             let url = format!("{}/api/chat", base);
+            let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_prompt })];
+            for h in history {
+                messages.push(json!({ "role": h.role, "content": h.content }));
+            }
             let mut msg = json!({ "role": "user", "content": user_prompt });
             if let Some(data_url) = screen_data_url {
                 if let Some(b64) = data_url.strip_prefix("data:image/jpeg;base64,") {
                     msg["images"] = json!([b64]);
                 }
             }
-            let body = json!({
+            messages.push(msg);
+            let mut body = json!({
                 "model": model,
                 "stream": false,
-                "format": "json",
-                "messages": [
-                    { "role": "system", "content": system_prompt },
-                    msg
-                ]
+                "messages": messages
             });
+            if json_mode {
+                body["format"] = json!("json");
+            }
             let resp = client.post(&url).json(&body).send().await.map_err(|e| e.to_string())?;
             if !resp.status().is_success() {
                 return Err(format!("Ollama HTTP {}", resp.status()));
@@ -768,6 +1041,8 @@ async fn run_local_tactical_router(
                     asked_for_image,
                     notification_sent: false,
                     images,
+                    embeds: Vec::new(),
+                    elapsed_ms: 0,
                     screen_capture_data_url: screen_data_url,
                     files_found,
                     traces,
@@ -783,6 +1058,8 @@ async fn run_local_tactical_router(
                     asked_for_image,
                     notification_sent: false,
                     images,
+                    embeds: Vec::new(),
+                    elapsed_ms: 0,
                     screen_capture_data_url: screen_data_url,
                     files_found,
                     traces,
@@ -795,12 +1072,45 @@ async fn run_local_tactical_router(
                     asked_for_image,
                     notification_sent: false,
                     images,
+                    embeds: Vec::new(),
+                    elapsed_ms: 0,
                     screen_capture_data_url: screen_data_url,
                     files_found,
                     traces,
                 };
             }
         }
+    }
+
+    // 1b. Bare Pasted URL -> Instant Rich Link Preview / YouTube / Spotify Embed inside Bubble
+    let trimmed_raw = prompt.trim();
+    if (trimmed_raw.starts_with("https://") || trimmed_raw.starts_with("http://")) && !trimmed_raw.contains(' ') {
+        let embeds = link_embeds::resolve_embeds(&state.http_client, vec![trimmed_raw.to_string()]).await;
+        let title = embeds
+            .first()
+            .map(|e| e.title.clone())
+            .unwrap_or_else(|| trimmed_raw.to_string());
+        let kind_label = embeds
+            .first()
+            .map(|e| e.embed_kind.as_str())
+            .unwrap_or("link");
+        traces.push(ActionExecutionTrace {
+            tool: "link_embed".into(),
+            summary: format!("Resolved {} card: {}", kind_label, title),
+            status: "ok".into(),
+        });
+        return AssistantTurnResult {
+            reply: format!("Loaded interactive preview for **{}**, sir.", title),
+            mode_used: "Link & Embed Card".into(),
+            asked_for_image: false,
+            notification_sent: false,
+            images,
+            embeds,
+            elapsed_ms: 0,
+            screen_capture_data_url: screen_data_url,
+            files_found,
+            traces,
+        };
     }
 
     // 2. Direct Shell (`$ ...` or `run shell ...`) or AppleScript (`applescript: ...`)
@@ -831,6 +1141,8 @@ async fn run_local_tactical_router(
             asked_for_image: false,
             notification_sent: false,
             images,
+            embeds: Vec::new(),
+            elapsed_ms: 0,
             screen_capture_data_url: screen_data_url,
             files_found,
             traces,
@@ -875,6 +1187,8 @@ async fn run_local_tactical_router(
             asked_for_image: false,
             notification_sent: false,
             images,
+            embeds: Vec::new(),
+            elapsed_ms: 0,
             screen_capture_data_url: screen_data_url,
             files_found,
             traces,
@@ -915,6 +1229,8 @@ async fn run_local_tactical_router(
             asked_for_image: false,
             notification_sent: false,
             images,
+            embeds: Vec::new(),
+            elapsed_ms: 0,
             screen_capture_data_url: screen_data_url,
             files_found,
             traces,
@@ -1119,11 +1435,13 @@ async fn run_local_tactical_router(
             files_found = list;
             traces.push(ActionExecutionTrace { tool: "spotlight_search".into(), summary: format!("Listed {} recent Downloads", count), status: "ok".into() });
             return AssistantTurnResult {
-                reply: format!("I've pulled up the {} most recent items in your Downloads folder below, sir. Click any entry to Reveal in Finder or QuickLook.", count),
+                reply: format!("I've pulled up the {} most recent items in your Downloads folder below, sir. Click any entry to Preview or Reveal.", count),
                 mode_used: "Stark File Index".into(),
                 asked_for_image: false,
                 notification_sent: false,
                 images,
+                embeds: Vec::new(),
+                elapsed_ms: 0,
                 screen_capture_data_url: screen_data_url,
                 files_found,
                 traces,
@@ -1150,11 +1468,13 @@ async fn run_local_tactical_router(
             files_found = list;
             traces.push(ActionExecutionTrace { tool: "spotlight_search".into(), summary: format!("Spotlight '{}' -> {} files", q, count), status: "ok".into() });
             return AssistantTurnResult {
-                reply: format!("Spotlight index returned {} matches for `{}`, sir.", count, q),
+                reply: format!("File index returned {} matches for `{}`, sir.", count, q),
                 mode_used: "Stark File Index".into(),
                 asked_for_image: false,
                 notification_sent: false,
                 images,
+                embeds: Vec::new(),
+                elapsed_ms: 0,
                 screen_capture_data_url: screen_data_url,
                 files_found,
                 traces,
@@ -1229,7 +1549,36 @@ async fn run_local_tactical_router(
         }
     }
 
-    // 14. Web Search Launchers (Google / YouTube / GitHub)
+    // 14. Web Search Launchers & Link Cards (Google / YouTube / GitHub)
+    if let Some(q) = lower
+        .strip_prefix("youtube ")
+        .or_else(|| lower.strip_prefix("find video "))
+    {
+        let clean_q = q.trim();
+        let yt_url = format!("https://www.youtube.com/results?search_query={}", urlencoding::encode(clean_q));
+        traces.push(ActionExecutionTrace { tool: "youtube_search".into(), summary: format!("YouTube: {}", clean_q), status: "ok".into() });
+        return AssistantTurnResult {
+            reply: format!("Here's a quick YouTube search link for **{}**, sir.", clean_q),
+            mode_used: "Web & Media Link".into(),
+            asked_for_image: false,
+            notification_sent: false,
+            images,
+            embeds: vec![LinkEmbed {
+                url: yt_url,
+                title: format!("YouTube: {}", title_case(clean_q)),
+                description: format!("Search YouTube videos for \"{}\"", clean_q),
+                domain: "youtube.com".to_string(),
+                image_url: None,
+                embed_kind: "article".to_string(),
+                embed_url: None,
+            }],
+            elapsed_ms: 0,
+            screen_capture_data_url: screen_data_url,
+            files_found,
+            traces,
+        };
+    }
+
     for (prefix, engine, base_url) in [
         ("search google for ", "Google", "https://www.google.com/search?q="),
         ("google ", "Google", "https://www.google.com/search?q="),
@@ -1240,7 +1589,26 @@ async fn run_local_tactical_router(
             let url = format!("{}{}", base_url, urlencoding::encode(q.trim()));
             let _ = commands_engine::open_url_or_target(&url).await;
             traces.push(ActionExecutionTrace { tool: "web_launcher".into(), summary: format!("{} search: {}", engine, q), status: "ok".into() });
-            return simple_turn(format!("Launched {} search for \"{}\" in your browser, sir.", engine, q.trim()), traces);
+            return AssistantTurnResult {
+                reply: format!("Launched {} search for \"{}\" in your browser, sir.", engine, q.trim()),
+                mode_used: "Web Launcher".into(),
+                asked_for_image: false,
+                notification_sent: false,
+                images,
+                embeds: vec![LinkEmbed {
+                    url,
+                    title: format!("{} Search: {}", engine, q.trim()),
+                    description: format!("Open results on {}", engine),
+                    domain: engine.to_lowercase() + ".com",
+                    image_url: None,
+                    embed_kind: "article".to_string(),
+                    embed_url: None,
+                }],
+                elapsed_ms: 0,
+                screen_capture_data_url: screen_data_url,
+                files_found,
+                traces,
+            };
         }
     }
 
@@ -1277,13 +1645,27 @@ async fn run_local_tactical_router(
         .or_else(|| lower.strip_prefix("explain "))
     {
         let clean_topic = topic.trim_matches(['?', '.', '!']);
-        if let Ok(summary) = commands_engine::fetch_wikipedia_summary(&state.http_client, clean_topic).await {
+        if let Ok((summary, card, opt_img)) = commands_engine::fetch_wikipedia_card(&state.http_client, clean_topic).await {
             traces.push(ActionExecutionTrace { tool: "knowledge_archive".into(), summary: format!("Briefing: {}", clean_topic), status: "ok".into() });
-            return simple_turn(format!("From my intelligence archives on **{}**, sir:\n\n{}", title_case(clean_topic), summary), traces);
+            if let Some(img) = opt_img {
+                images.push(img);
+            }
+            return AssistantTurnResult {
+                reply: format!("From my intelligence archives on **{}**, sir:\n\n{}", card.title, summary),
+                mode_used: "Knowledge Archive".into(),
+                asked_for_image: false,
+                notification_sent: false,
+                images,
+                embeds: vec![card],
+                elapsed_ms: 0,
+                screen_capture_data_url: screen_data_url,
+                files_found,
+                traces,
+            };
         }
     }
 
-    // Fallback: try math expression if digits + operators, else helpful command matrix hint
+    // Fallback: try math expression if digits + operators, else helpful Gemini setup / command hint
     if lower.chars().any(|c| c.is_ascii_digit())
         && lower.chars().any(|c| ['+', '-', '*', '/', '^', '('].contains(&c))
     {
@@ -1295,7 +1677,7 @@ async fn run_local_tactical_router(
 
     simple_turn(
         format!(
-            "I registered `\"{}\"` on local tactical comms, sir. For open-ended reasoning across arbitrary topics, drop a Gemini, OpenAI, Anthropic, or local Ollama model in **Settings (⚙)** — or try any native command immediately: *\"Search for an image of a fusion reactor\"*, *\"Capture my screen\"*, *\"Show screen guide at top right\"*, *\"Tile window left\"*, *\"Workshop protocol\"*, *\"Open Safari\"*, or `$ <shell command>`.",
+            "I registered `\"{}\"` on local tactical comms, sir. Add your **Gemini API key** in **Settings (⚙)** for instant conversational AI, or try any built-in command right away: *\"Search for an image of a fusion reactor\"*, *\"Tell me about Quantum computing\"*, paste any YouTube/article URL, *\"Capture my screen\"*, *\"Tile window left\"*, or `$ <shell command>`.",
             prompt.trim()
         ),
         traces,
@@ -1309,6 +1691,8 @@ fn simple_turn(reply: String, traces: Vec<ActionExecutionTrace>) -> AssistantTur
         asked_for_image: false,
         notification_sent: false,
         images: Vec::new(),
+        embeds: Vec::new(),
+        elapsed_ms: 0,
         screen_capture_data_url: None,
         files_found: Vec::new(),
         traces,

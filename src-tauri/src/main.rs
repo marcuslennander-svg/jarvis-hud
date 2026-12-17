@@ -3,6 +3,7 @@
 mod ai_brain;
 mod commands_engine;
 mod image_search;
+mod link_embeds;
 mod notifications;
 mod state;
 mod telemetry;
@@ -214,6 +215,71 @@ async fn quick_media_action(action: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn set_bubble_bounds(
+    app: AppHandle,
+    width: f64,
+    height: f64,
+    recenter: bool,
+) -> Result<(), String> {
+    apply_bubble_bounds(&app, width, height, recenter)
+}
+
+fn apply_bubble_bounds(
+    app: &AppHandle,
+    width: f64,
+    height: f64,
+    recenter: bool,
+) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main HUD window not found".to_string())?;
+
+    let monitor = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten());
+
+    let (sw, sh, ox, oy, scale) = if let Some(m) = monitor {
+        let sc = m.scale_factor();
+        let sz = m.size();
+        let pos = m.position();
+        (
+            sz.width as f64 / sc,
+            sz.height as f64 / sc,
+            pos.x as f64 / sc,
+            pos.y as f64 / sc,
+            sc,
+        )
+    } else {
+        (1440.0, 900.0, 0.0, 0.0, 1.0)
+    };
+
+    let w = width.clamp(210.0, (sw - 32.0).max(210.0));
+    let h = height.clamp(110.0, (sh - 64.0).max(110.0));
+
+    let cur_pos = win.outer_position().ok().map(|p| (p.x as f64 / scale, p.y as f64 / scale));
+    let cur_size = win.outer_size().ok().map(|s| (s.width as f64 / scale, s.height as f64 / scale));
+
+    let _ = win.set_size(LogicalSize::new(w, h));
+
+    let top_margin = if cfg!(target_os = "macos") { 34.0 } else { 14.0 };
+    let (target_x, target_y) = if recenter || cur_pos.is_none() || cur_size.is_none() {
+        (ox + (sw - w) / 2.0, oy + top_margin)
+    } else {
+        let (cx, cy) = cur_pos.unwrap();
+        let (cw, _) = cur_size.unwrap();
+        let center_x = cx + cw / 2.0;
+        let nx = (center_x - w / 2.0).clamp(ox + 12.0, (ox + sw - w - 12.0).max(ox + 12.0));
+        let ny = cy.clamp(oy + top_margin, (oy + sh - h - 16.0).max(oy + top_margin));
+        (nx, ny)
+    };
+
+    let _ = win.set_position(LogicalPosition::new(target_x, target_y));
+    Ok(())
+}
+
+#[tauri::command]
 fn set_widget_mode(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -232,53 +298,16 @@ fn apply_window_widget_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
         .get_webview_window("main")
         .ok_or_else(|| "Main HUD window not found".to_string())?;
 
-    let monitor = win
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten());
-
-    let (sw, sh, ox, oy) = if let Some(m) = monitor {
-        let scale = m.scale_factor();
-        let sz = m.size();
-        let pos = m.position();
-        (
-            sz.width as f64 / scale,
-            sz.height as f64 / scale,
-            pos.x as f64 / scale,
-            pos.y as f64 / scale,
-        )
-    } else {
-        (1440.0, 900.0, 0.0, 0.0)
-    };
-
     match mode {
-        "pill" => {
-            // OpenAI Skydive signature top-center floating overlay pill!
-            let w = 700.0_f64.min(sw - 40.0);
-            let h = 88.0;
-            let x = ox + (sw - w) / 2.0;
-            let y = oy + 38.0;
-            let _ = win.set_size(LogicalSize::new(w, h));
-            let _ = win.set_position(LogicalPosition::new(x, y));
+        "orb" | "idle" => {
+            apply_bubble_bounds(app, 230.0, 134.0, true)?;
         }
-        "corner" => {
-            // Minimal Tony Stark Desktop Corner Arc-Reactor Widget!
-            let w = 326.0;
-            let h = 196.0;
-            let x = ox + sw - w - 24.0;
-            let y = oy + 42.0;
-            let _ = win.set_size(LogicalSize::new(w, h));
-            let _ = win.set_position(LogicalPosition::new(x, y));
+        "expanded" | "deck" => {
+            apply_bubble_bounds(app, 460.0, 620.0, true)?;
         }
         _ => {
-            // Full Tactical Command Deck + Modular HUD Widgets
-            let w = 1040.0_f64.min(sw - 48.0);
-            let h = 700.0_f64.min(sh - 72.0);
-            let x = ox + (sw - w) / 2.0;
-            let y = oy + (sh - h) / 2.0;
-            let _ = win.set_size(LogicalSize::new(w, h));
-            let _ = win.set_position(LogicalPosition::new(x, y));
+            // "bubble" / "pill" / "corner" -> Skydive top-center bubble
+            apply_bubble_bounds(app, 440.0, 320.0, true)?;
         }
     }
     let _ = win.show();
@@ -301,20 +330,20 @@ fn toggle_summon_hud(app: &AppHandle) {
 }
 
 fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), Box<dyn std::error::Error>> {
-    let deck_item = MenuItem::with_id(app, "mode_deck", "Summon Tactical HUD Deck", true, None::<&str>)?;
-    let pill_item = MenuItem::with_id(app, "mode_pill", "Skydive Top-Center Pill Widget", true, None::<&str>)?;
-    let corner_item = MenuItem::with_id(app, "mode_corner", "Desktop Corner Arc Widget", true, None::<&str>)?;
+    let ask_item = MenuItem::with_id(app, "ask_jarvis", "Ask J.A.R.V.I.S. (Ctrl+Space)", true, None::<&str>)?;
+    let orb_item = MenuItem::with_id(app, "mode_orb", "Collapse to Idle Orb", true, None::<&str>)?;
+    let cmds_item = MenuItem::with_id(app, "open_commands", "Open Commands (⌘K / Ctrl+K)", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let stop_item = MenuItem::with_id(app, "stop_task", "Emergency Stop Task (Esc × 2)", true, None::<&str>)?;
+    let stop_item = MenuItem::with_id(app, "stop_task", "Emergency Stop (Esc × 2)", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "Power Down J.A.R.V.I.S.", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
         &[
-            &deck_item,
-            &pill_item,
-            &corner_item,
+            &ask_item,
+            &orb_item,
+            &cmds_item,
             &sep1,
             &stop_item,
             &sep2,
@@ -330,17 +359,24 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), Box<dyn std::
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app_handle, event| match event.id.as_ref() {
-            "mode_deck" => {
-                let _ = apply_window_widget_mode(app_handle, "deck");
-                let _ = app_handle.emit("jarvis://widget-mode", "deck");
+            "ask_jarvis" => {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+                let _ = app_handle.emit("jarvis://widget-mode", "bubble");
+                let _ = app_handle.emit("jarvis://focus-input", true);
             }
-            "mode_pill" => {
-                let _ = apply_window_widget_mode(app_handle, "pill");
-                let _ = app_handle.emit("jarvis://widget-mode", "pill");
+            "mode_orb" => {
+                let _ = apply_window_widget_mode(app_handle, "orb");
+                let _ = app_handle.emit("jarvis://widget-mode", "orb");
             }
-            "mode_corner" => {
-                let _ = apply_window_widget_mode(app_handle, "corner");
-                let _ = app_handle.emit("jarvis://widget-mode", "corner");
+            "open_commands" => {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+                let _ = app_handle.emit("jarvis://open-commands", true);
             }
             "stop_task" => {
                 state.trigger_abort();
@@ -389,6 +425,9 @@ fn main() {
             let handle = app.handle();
             let _ = setup_tray(handle, tray_state);
 
+            // Position floating orb + bubble widget at top-center on launch
+            let _ = apply_bubble_bounds(handle, 440.0, 220.0, true);
+
             // Register OpenAI Skydive shortcut (Control+Space) + Option+Space fallback
             let ctrl_space = Shortcut::new(Some(Modifiers::CONTROL), Code::Space);
             let alt_space = Shortcut::new(Some(Modifiers::ALT), Code::Space);
@@ -416,6 +455,7 @@ fn main() {
             quick_window_tile,
             quick_media_action,
             set_widget_mode,
+            set_bubble_bounds,
         ])
         .run(tauri::generate_context!())
         .expect("error while running J.A.R.V.I.S. Tauri HUD");

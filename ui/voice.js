@@ -74,9 +74,12 @@ export class VoiceController {
 
   async start() {
     if (!this.recognition) {
+      const isWin = /Win/i.test(navigator.userAgent || navigator.platform || "");
       this.onStateChange(
         false,
-        "Tip: Use macOS Dictation (Fn Fn) or type directly — SpeechRecognition API unavailable in this WebView."
+        isWin
+          ? "Tip: Press Win+H for Windows Voice Typing or type directly in the bubble."
+          : "Tip: Use macOS Dictation (Fn Fn) or type directly — SpeechRecognition unavailable in this WebView."
       );
       return false;
     }

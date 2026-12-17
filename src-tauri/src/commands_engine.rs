@@ -1,4 +1,5 @@
 use crate::image_search::{self, ImageResult};
+use crate::link_embeds::LinkEmbed;
 use crate::notifications;
 use crate::state::{self, AppState, CustomProtocol};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -39,6 +40,8 @@ pub struct AssistantTurnResult {
     pub asked_for_image: bool,
     pub notification_sent: bool,
     pub images: Vec<ImageResult>,
+    pub embeds: Vec<LinkEmbed>,
+    pub elapsed_ms: u64,
     pub screen_capture_data_url: Option<String>,
     pub files_found: Vec<String>,
     pub traces: Vec<ActionExecutionTrace>,
@@ -1379,10 +1382,10 @@ pub async fn fetch_live_weather(
     ))
 }
 
-pub async fn fetch_wikipedia_summary(
+pub async fn fetch_wikipedia_card(
     client: &reqwest::Client,
     topic: &str,
-) -> Result<String, String> {
+) -> Result<(String, LinkEmbed, Option<ImageResult>), String> {
     let search_url = format!(
         "https://en.wikipedia.org/w/api.php?action=opensearch&search={}&limit=1&namespace=0&format=json",
         urlencoding::encode(topic.trim())
@@ -1417,12 +1420,70 @@ pub async fn fetch_wikipedia_summary(
         .await
         .map_err(|e| e.to_string())?;
 
-    if let Some(extract) = sum_val.get("extract").and_then(|e| e.as_str()) {
-        if !extract.trim().is_empty() {
-            return Ok(extract.to_string());
-        }
-    }
-    Err(format!("No archive entry found for '{}'.", topic))
+    let extract = sum_val
+        .get("extract")
+        .and_then(|e| e.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("No archive entry found for '{}'.", topic))?;
+
+    let title = sum_val
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or(canonical)
+        .to_string();
+    let short_desc = sum_val
+        .get("description")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| extract.chars().take(120).collect());
+    let page_url = sum_val
+        .get("content_urls")
+        .and_then(|c| c.get("desktop"))
+        .and_then(|d| d.get("page"))
+        .and_then(|p| p.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("https://en.wikipedia.org/wiki/{}", urlencoding::encode(&canonical.replace(' ', "_"))));
+    let thumb_url = sum_val
+        .get("thumbnail")
+        .and_then(|t| t.get("source"))
+        .and_then(|s| s.as_str())
+        .map(|s| s.to_string());
+    let orig_url = sum_val
+        .get("originalimage")
+        .and_then(|t| t.get("source"))
+        .and_then(|s| s.as_str())
+        .map(|s| s.to_string());
+
+    let embed = LinkEmbed {
+        url: page_url.clone(),
+        title: title.clone(),
+        description: short_desc,
+        domain: "en.wikipedia.org".to_string(),
+        image_url: thumb_url.clone().or_else(|| orig_url.clone()),
+        embed_kind: "article".to_string(),
+        embed_url: None,
+    };
+
+    let image = orig_url.or(thumb_url).map(|img| ImageResult {
+        title,
+        image_url: img.clone(),
+        thumbnail_url: img,
+        source_url: page_url,
+        provider: "Wikipedia".to_string(),
+        width: None,
+        height: None,
+    });
+
+    Ok((extract, embed, image))
+}
+
+pub async fn fetch_wikipedia_summary(
+    client: &reqwest::Client,
+    topic: &str,
+) -> Result<String, String> {
+    let (extract, _, _) = fetch_wikipedia_card(client, topic).await?;
+    Ok(extract)
 }
 
 /// Pure-Rust recursive-descent scientific expression evaluator (0 external dependencies, works identically on Windows & macOS!).

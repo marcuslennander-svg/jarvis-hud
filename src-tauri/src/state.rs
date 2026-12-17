@@ -33,9 +33,9 @@ impl Default for JarvisSettings {
             "Daniel".to_string()
         };
         Self {
-            provider: "auto".to_string(),
+            provider: "gemini".to_string(),
             api_key: String::new(),
-            model: String::new(),
+            model: "gemini-2.5-flash".to_string(),
             ollama_url: "http://127.0.0.1:11434".to_string(),
             voice_enabled: true,
             voice_name: default_voice,
@@ -43,7 +43,7 @@ impl Default for JarvisSettings {
             always_on_top: true,
             image_notifications: true,
             allow_shell_commands: true,
-            widget_mode: "deck".to_string(),
+            widget_mode: "orb".to_string(),
         }
     }
 }
