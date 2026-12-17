@@ -17,6 +17,7 @@ extern "system" {
     fn GetAsyncKeyState(vkey: i32) -> i16;
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WakePayload {
     pub wake: bool,
@@ -59,7 +60,7 @@ fn is_ptt_key_down(ptt_key: &str) -> bool {
 /// Polls global hold-to-talk modifier key every 35ms (<0.01% CPU).
 /// Holding >= 180ms prevents accidental triggers while typing uppercase letters with Right Shift.
 pub fn spawn_ptt_monitor(app: AppHandle, state: Arc<AppState>) {
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let mut press_started: Option<Instant> = None;
         let mut active_hold = false;
 
@@ -129,7 +130,7 @@ pub fn sync_wake_word_listener(app: &AppHandle, state: &Arc<AppState>) {
 
         let app_clone = app.clone();
         let state_clone = Arc::clone(state);
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             use tokio::io::{AsyncBufReadExt, BufReader};
             let mut cmd = tokio::process::Command::new(helper_path);
             cmd.args(["--name", &name_arg])
