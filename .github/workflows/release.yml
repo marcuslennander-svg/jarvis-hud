@@ -1,0 +1,69 @@
+name: Build Windows & macOS Releases
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64 (.exe + Installers)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust Stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Compile Portable Windows Executable
+        working-directory: src-tauri
+        run: cargo build --release
+
+      - name: Stage Windows Portable Release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          Copy-Item src-tauri/target/release/jarvis-hud.exe dist-win/J.A.R.V.I.S.-Windows-x64.exe
+          Copy-Item launch_jarvis_windows.bat dist-win/
+          Copy-Item README.md dist-win/
+
+      - name: Upload Windows x64 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Mark-VII-Windows-x64
+          path: dist-win/
+
+  build-macos:
+    name: Build macOS Apple Silicon (.app)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust Stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Build & Package macOS .app Bundle
+        run: |
+          chmod +x build_jarvis.sh
+          ./build_jarvis.sh
+          ditto -c -k --sequesterRsrc --keepParent "J.A.R.V.I.S..app" "JARVIS-Mark-VII-macOS-arm64.zip"
+
+      - name: Upload macOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Mark-VII-macOS-arm64
+          path: JARVIS-Mark-VII-macOS-arm64.zip
