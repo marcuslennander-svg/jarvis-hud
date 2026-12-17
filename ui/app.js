@@ -1,4 +1,4 @@
-import { PaperShaderRenderer } from "./paper-shaders.js";
+import { PaperBubbleShaders } from "./paper-shaders.js";
 import { VoiceEngine, AiSpeechPlayer } from "./voice.js";
 
 const tauriCore = window.__TAURI__?.core;
@@ -30,17 +30,24 @@ if (urlParams.get("overlay") === "1") {
 function initVoiceOnlySkydiveWidget() {
   const isWindows = /Win/i.test(navigator.userAgent || navigator.platform || "");
 
-  // Paper Shaders: Orb + Top Aura Ribbon (Grain Gradient <-> Heatmap)
-  const orbShader = new PaperShaderRenderer(document.getElementById("orb-canvas"), { isRibbon: false });
-  const ribbonShader = new PaperShaderRenderer(document.getElementById("aura-ribbon"), { isRibbon: true });
-
   // DOM References
   const widgetStage = document.getElementById("widget-stage");
   const glassBubble = document.getElementById("glass-bubble");
   const orbButton = document.getElementById("orb-button");
   const statusDot = document.getElementById("status-dot");
   const statusText = document.getElementById("status-text");
+  const headerHint = document.getElementById("header-hint");
   const escHint = document.getElementById("esc-hint");
+
+  // Official Paper Shaders controller (GrainGradient corners <-> Heatmap diamond)
+  const shaders = new PaperBubbleShaders({
+    orbButton,
+    glassBubble,
+    orbGrainEl: document.getElementById("orb-grain-layer"),
+    orbHeatEl: document.getElementById("orb-heat-layer"),
+    bubbleGrainEl: document.getElementById("bubble-grain-layer"),
+    bubbleHeatEl: document.getElementById("bubble-heat-layer"),
+  });
 
   const userVoiceSection = document.getElementById("user-voice-section");
   const userWaveCanvas = document.getElementById("user-wave-canvas");
@@ -96,8 +103,8 @@ function initVoiceOnlySkydiveWidget() {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const cssW = canvas.clientWidth || 360;
-    const cssH = canvas.clientHeight || 44;
+    const cssW = canvas.clientWidth || 368;
+    const cssH = canvas.clientHeight || 48;
     if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
       canvas.width = Math.round(cssW * dpr);
       canvas.height = Math.round(cssH * dpr);
@@ -109,15 +116,15 @@ function initVoiceOnlySkydiveWidget() {
 
     const midY = cssH / 2;
     const now = performance.now() / 1000;
-    const ampBase = Math.max(0.08, level);
+    const ampBase = Math.max(0.09, level);
 
     palette.forEach((ribbon, rIdx) => {
       ctx.beginPath();
-      const steps = 48;
+      const steps = 52;
       for (let i = 0; i <= steps; i++) {
         const u = i / steps;
         const x = u * cssW;
-        const env = Math.sin(u * Math.PI); // taper smoothly to 0 at edges
+        const env = Math.sin(u * Math.PI);
         const bandIdx = Math.min(bands.length - 1, Math.floor(u * bands.length));
         const bandEnergy = bands[bandIdx] || 0;
         const freq = 2.6 + rIdx * 1.15;
@@ -126,7 +133,7 @@ function initVoiceOnlySkydiveWidget() {
           Math.sin(u * Math.PI * freq + phase) *
           env *
           midY *
-          (0.28 + ampBase * 0.65 + bandEnergy * 0.38) *
+          (0.28 + ampBase * 0.66 + bandEnergy * 0.36) *
           ribbon.scale;
         const y = midY + yOffset;
         if (i === 0) ctx.moveTo(x, y);
@@ -142,14 +149,14 @@ function initVoiceOnlySkydiveWidget() {
   }
 
   const userWavePalette = [
-    { color: "rgba(0, 191, 255, 0.94)", width: 2.2, scale: 1.0 },
-    { color: "rgba(235, 168, 255, 0.80)", width: 1.6, scale: -0.78 },
-    { color: "rgba(115, 0, 255, 0.68)", width: 1.4, scale: 0.56 },
+    { color: "rgba(0, 191, 255, 0.96)", width: 2.2, scale: 1.0 },
+    { color: "rgba(235, 168, 255, 0.84)", width: 1.6, scale: -0.78 },
+    { color: "rgba(115, 0, 255, 0.72)", width: 1.4, scale: 0.56 },
   ];
 
   const aiWavePalette = [
-    { color: "rgba(235, 168, 255, 0.92)", width: 1.9, scale: 1.0 },
-    { color: "rgba(0, 191, 255, 0.78)", width: 1.5, scale: -0.72 },
+    { color: "rgba(235, 168, 255, 0.94)", width: 2.0, scale: 1.0 },
+    { color: "rgba(0, 191, 255, 0.82)", width: 1.5, scale: -0.72 },
   ];
 
   // ==================== WINDOW AUTO-SIZING & TOP-EDGE SLIDE ANIMATION ====================
@@ -158,7 +165,7 @@ function initVoiceOnlySkydiveWidget() {
     if (boundsTimer) clearTimeout(boundsTimer);
     boundsTimer = setTimeout(async () => {
       if (widgetState === "hidden" || widgetStage.classList.contains("stage-retracting")) return;
-      const targetW = 424;
+      const targetW = 436;
       const measuredH = Math.ceil(widgetStage.getBoundingClientRect().height) + 6;
       const targetH = Math.max(150, Math.min(680, measuredH));
       if (!recenter && Math.abs(targetW - lastBounds.w) < 3 && Math.abs(targetH - lastBounds.h) < 4) {
@@ -173,16 +180,13 @@ function initVoiceOnlySkydiveWidget() {
   resizeObserver.observe(widgetStage);
 
   function setShadersState(stateName, audio = 0) {
-    orbShader.setVisualState(stateName);
-    ribbonShader.setVisualState(stateName);
-    orbShader.setAudioLevel(audio);
-    ribbonShader.setAudioLevel(audio);
+    shaders.setVisualState(stateName);
+    shaders.setAudioLevel(audio);
   }
 
   function summonWidget({ startListening = true, pttMode = false } = {}) {
     cancelAutoRetract();
-    orbShader.resume();
-    ribbonShader.resume();
+    shaders.resume();
 
     widgetStage.classList.remove("stage-retracting");
     widgetStage.classList.remove("stage-entering");
@@ -203,8 +207,7 @@ function initVoiceOnlySkydiveWidget() {
 
     setTimeout(async () => {
       if (widgetState !== "hidden") return;
-      orbShader.pause();
-      ribbonShader.pause();
+      shaders.pause();
       await invoke("hide_widget");
       if (settingsCache?.wake_word_enabled && settingsCache?.assistant_name) {
         voice.startWebWakeListener(settingsCache.assistant_name, handleWakeWord);
@@ -242,7 +245,11 @@ function initVoiceOnlySkydiveWidget() {
     const baseSecs = Number(settingsCache?.auto_retract_secs ?? 5);
     if (baseSecs <= 0) return;
 
-    const secs = overrideSecs ?? (currentImages.length > 0 || !embedsStack.classList.contains("hidden") ? Math.max(baseSecs, 10) : baseSecs);
+    const secs =
+      overrideSecs ??
+      (currentImages.length > 0 || !embedsStack.classList.contains("hidden")
+        ? Math.max(baseSecs, 10)
+        : baseSecs);
 
     retractBarTrack.classList.remove("hidden");
     retractAnim = retractBarFill.animate(
@@ -281,8 +288,7 @@ function initVoiceOnlySkydiveWidget() {
     },
     onFrame: (level, bands) => {
       glassBubble.style.setProperty("--ai-level", level.toFixed(3));
-      orbShader.setAudioLevel(level);
-      ribbonShader.setAudioLevel(level);
+      shaders.setAudioLevel(level);
       drawOrganicWave(aiWaveCanvas, level, bands, aiWavePalette);
     },
     onEnd: () => {
@@ -331,8 +337,7 @@ function initVoiceOnlySkydiveWidget() {
       }
     },
     onAudioFrame: (level, bands) => {
-      orbShader.setAudioLevel(level);
-      ribbonShader.setAudioLevel(level);
+      shaders.setAudioLevel(level);
       if (widgetState === "listening") {
         drawOrganicWave(userWaveCanvas, level, bands, userWavePalette);
       }
@@ -357,19 +362,20 @@ function initVoiceOnlySkydiveWidget() {
     thinkingSection.classList.add("hidden");
     userVoiceSection.classList.remove("hidden");
     userTranscriptLive.textContent = pttMode
-      ? "Hold Right Shift and speak…"
-      : "Speak naturally…";
+      ? "Hold key and speak..."
+      : "Speak naturally...";
     escHint.classList.remove("hidden");
+    headerHint.classList.add("hidden");
     btnStop.classList.remove("hidden");
     statusDot.className = "status-dot listening";
     statusText.textContent = pttMode ? "Hold-to-Talk" : "Listening";
-    setShadersState("listening", 0.12);
+    setShadersState("listening", 0.14);
     syncWindowBounds(false);
 
     const ok = await voice.startCapture({ pttMode });
     if (!ok && widgetState === "listening") {
       userTranscriptLive.textContent =
-        "Microphone access needed — grant permission in System Settings.";
+        "Microphone access needed in System Settings.";
       scheduleAutoRetract(6);
     }
   }
@@ -379,14 +385,15 @@ function initVoiceOnlySkydiveWidget() {
     cancelAutoRetract();
     userVoiceSection.classList.add("hidden");
     thinkingSection.classList.remove("hidden");
-    thinkingQuote.textContent = previewLabel ? `"${previewLabel}"` : "Analyzing voice command…";
+    thinkingQuote.textContent = previewLabel ? `"${previewLabel}"` : "Analyzing voice command...";
     glassBubble.classList.remove("state-listening", "ai-speaking");
     glassBubble.classList.add("state-thinking");
     statusDot.className = "status-dot thinking";
-    statusText.textContent = "Thinking";
+    statusText.textContent = "Thinking · Heatmap";
     escHint.classList.remove("hidden");
+    headerHint.classList.add("hidden");
     btnStop.classList.remove("hidden");
-    setShadersState("thinking", 0.3);
+    setShadersState("thinking", 0);
     syncWindowBounds(false);
   }
 
@@ -411,7 +418,7 @@ function initVoiceOnlySkydiveWidget() {
   }
 
   async function submitVoiceAudio(wavBase64) {
-    enterThinkingState("Transcribing speech…");
+    enterThinkingState("Transcribing speech...");
     const useScreen = attachScreenNext;
     attachScreenNext = false;
     btnAttachScreen.classList.remove("active");
@@ -432,6 +439,7 @@ function initVoiceOnlySkydiveWidget() {
     glassBubble.classList.remove("state-thinking");
     btnStop.classList.add("hidden");
     escHint.classList.add("hidden");
+    headerHint.classList.remove("hidden");
     widgetState = "result";
     answerSection.classList.remove("hidden");
     answerTextEl.textContent = msg;
@@ -446,6 +454,7 @@ function initVoiceOnlySkydiveWidget() {
     glassBubble.classList.remove("state-thinking");
     btnStop.classList.add("hidden");
     escHint.classList.add("hidden");
+    headerHint.classList.remove("hidden");
     answerSection.classList.remove("hidden");
 
     const secs = res.elapsed_ms ? `${(res.elapsed_ms / 1000).toFixed(1)}s` : "fast";
@@ -523,12 +532,12 @@ function initVoiceOnlySkydiveWidget() {
         const btns = document.createElement("div");
         btns.className = "file-btns";
         const pv = document.createElement("button");
-        pv.className = "h-btn";
+        pv.className = "a-chip";
         pv.textContent = "Preview";
         pv.addEventListener("click", () => invoke("quicklook_path", { path: fullPath }));
 
         const rev = document.createElement("button");
-        rev.className = "h-btn";
+        rev.className = "a-chip";
         rev.textContent = isWindows ? "Explorer" : "Finder";
         rev.addEventListener("click", () => invoke("reveal_in_finder", { path: fullPath }));
 
@@ -551,7 +560,6 @@ function initVoiceOnlySkydiveWidget() {
       statusText.textContent = `${name} · ${secs}`;
     }
 
-    // Synthesize & Play AI Speech WAV so Orb + Bubble physically react to AI voice!
     if (settingsCache?.voice_enabled !== false && res.reply) {
       try {
         const wavB64 = await invoke("synthesize_speech_wav", { text: res.reply });
@@ -739,7 +747,7 @@ function initVoiceOnlySkydiveWidget() {
     activeLightboxImage = imgObj;
     document.getElementById("lb-title").textContent = imgObj.title;
     document.getElementById("lb-img").src = imgObj.image_url;
-    const dims = imgObj.width && imgObj.height ? ` · ${imgObj.width}×${imgObj.height}` : "";
+    const dims = imgObj.width && imgObj.height ? ` · ${imgObj.width}x${imgObj.height}` : "";
     document.getElementById("lb-meta").textContent = `${imgObj.provider}${dims}`;
     lightboxModal.classList.remove("hidden");
   }
@@ -782,6 +790,7 @@ function initVoiceOnlySkydiveWidget() {
     glassBubble.classList.remove("state-listening", "state-thinking", "ai-speaking");
     btnStop.classList.add("hidden");
     escHint.classList.add("hidden");
+    headerHint.classList.remove("hidden");
     widgetState = "result";
     statusDot.className = "status-dot";
     statusText.textContent = "Halted";
@@ -862,9 +871,10 @@ function initVoiceOnlySkydiveWidget() {
     settingsCache = s;
 
     const name = (s.assistant_name || "Jarvis").trim();
+    const pttLabel = formatPttLabel(s.ptt_key);
     document.title = name;
-    document.getElementById("activation-summary").textContent =
-      `Hej ${name} · Hold ${formatPttLabel(s.ptt_key)}`;
+    headerHint.textContent = `Hej ${name} · ${pttLabel}`;
+    document.getElementById("activation-summary").textContent = `Hej ${name} · Hold ${pttLabel}`;
 
     const hasKey = Boolean(s.api_key && s.api_key.trim().length > 0);
     geminiSetupStrip.classList.toggle("hidden", hasKey);
@@ -872,7 +882,7 @@ function initVoiceOnlySkydiveWidget() {
     document.getElementById("set-assistant-name").value = name;
     document.getElementById("set-ptt-key").value = s.ptt_key || "right_shift";
     document.getElementById("set-apikey").value = s.api_key || "";
-    document.getElementById("set-model").value = s.model || "gemini-2.5-flash";
+    document.getElementById("set-model").value = s.model || "gemini-3.5-flash-lite";
     document.getElementById("set-retract-secs").value = String(s.auto_retract_secs ?? 5);
     document.getElementById("set-wake-on").checked = s.wake_word_enabled !== false;
     document.getElementById("set-voice-on").checked = s.voice_enabled !== false;
@@ -885,7 +895,7 @@ function initVoiceOnlySkydiveWidget() {
     const updated = {
       provider: settingsCache?.provider || "gemini",
       api_key: document.getElementById("set-apikey").value.trim(),
-      model: document.getElementById("set-model").value.trim() || "gemini-2.5-flash",
+      model: document.getElementById("set-model").value.trim() || "gemini-3.5-flash-lite",
       ollama_url: settingsCache?.ollama_url || "http://127.0.0.1:11434",
       voice_enabled: document.getElementById("set-voice-on").checked,
       voice_name: settingsCache?.voice_name || (isWindows ? "George" : "Daniel"),

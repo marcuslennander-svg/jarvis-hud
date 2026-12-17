@@ -26,7 +26,7 @@ fn default_provider() -> String {
     "gemini".to_string()
 }
 fn default_model() -> String {
-    "gemini-2.5-flash".to_string()
+    "gemini-3.5-flash-lite".to_string()
 }
 fn default_ollama_url() -> String {
     "http://127.0.0.1:11434".to_string()

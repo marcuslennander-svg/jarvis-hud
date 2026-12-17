@@ -22,209 +22,220 @@
 
   <!-- ANIMATED TOP-EDGE SLIDE STAGE -->
   <div id="widget-stage" class="stage-entering">
-    <!-- TOP FLOATING PAPER-SHADER ORB (Grain Gradient <-> Heatmap) -->
+    <!-- TOP FLOATING PAPER-SHADER ORB (GrainGradient Corners <-> Heatmap Diamond) -->
     <div class="orb-dock" data-tauri-drag-region>
       <button
         id="orb-button"
         class="orb-button"
-        title="Click to listen or retract · Drag to move"
+        title="Click to listen or commit · Drag to reposition"
       >
-        <canvas id="orb-canvas" width="152" height="152"></canvas>
+        <div id="orb-grain-layer" class="shader-layer shader-grain"></div>
+        <div id="orb-heat-layer" class="shader-layer shader-heat"></div>
+        <div class="orb-specular"></div>
       </button>
     </div>
 
-    <!-- EXPANDING FROSTED GLASS VOICE BUBBLE (Zero text input, zero emojis) -->
+    <!-- MARK IX OBSIDIAN PAPER-SHADER VOICE BUBBLE (Zero text input, zero emojis) -->
     <section id="glass-bubble" class="glass-bubble">
-      <!-- Ambient Paper Shader Top Aura Strip (Grain Gradient <-> Heatmap) -->
-      <canvas id="aura-ribbon" class="aura-ribbon" width="760" height="24"></canvas>
+      <!-- Live WebGL2 Paper Shaders backdrop -->
+      <div id="bubble-grain-layer" class="shader-layer shader-grain"></div>
+      <div id="bubble-heat-layer" class="shader-layer shader-heat"></div>
+      <div class="bubble-readability-scrim"></div>
 
-      <!-- Bubble Header -->
-      <header class="bubble-header" data-tauri-drag-region>
-        <div class="status-cluster" data-tauri-drag-region>
-          <span id="status-dot" class="status-dot"></span>
-          <span id="status-text" class="status-text">Listening</span>
-        </div>
-
-        <div class="header-controls">
-          <span id="esc-hint" class="esc-hint hidden">esc esc</span>
-          <button id="btn-mic-toggle" class="h-btn" title="Listen now (Hold Right Shift or say Hej)">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-              <line x1="12" y1="19" x2="12" y2="23"/>
-              <line x1="8" y1="23" x2="16" y2="23"/>
-            </svg>
-          </button>
-          <button id="btn-attach-screen" class="h-btn" title="Include screen vision">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="2" y="3" width="20" height="14" rx="2"/>
-              <line x1="8" y1="21" x2="16" y2="21"/>
-              <line x1="12" y1="17" x2="12" y2="21"/>
-            </svg>
-          </button>
-          <button id="btn-commands" class="h-btn" title="Voice Commands Reference">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="8" y1="6" x2="21" y2="6"/>
-              <line x1="8" y1="12" x2="21" y2="12"/>
-              <line x1="8" y1="18" x2="21" y2="18"/>
-              <line x1="3" y1="6" x2="3.01" y2="6"/>
-              <line x1="3" y1="12" x2="3.01" y2="12"/>
-              <line x1="3" y1="18" x2="3.01" y2="18"/>
-            </svg>
-          </button>
-          <button id="btn-settings" class="h-btn" title="Settings · Assistant Name &amp; Gemini Key (Cmd+,)">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3"/>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-            </svg>
-          </button>
-          <button id="btn-stop" class="h-btn danger hidden" title="Stop (Esc x 2)">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
-              <rect x="5" y="5" width="14" height="14" rx="2"/>
-            </svg>
-          </button>
-          <button id="btn-retract" class="h-btn" title="Dismiss upward">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="18 15 12 9 6 15"/>
-            </svg>
-          </button>
-        </div>
-      </header>
-
-      <!-- Subtle Inline Notice -->
-      <div id="bubble-toast" class="bubble-toast hidden">
-        <span id="toast-msg"></span>
-      </div>
-
-      <!-- USER VOICE WAVEFORM (Live FFT Organic Ribbons while talking) -->
-      <div id="user-voice-section" class="user-voice-section hidden">
-        <canvas id="user-wave-canvas" class="wave-canvas" width="720" height="88"></canvas>
-        <div id="user-transcript-live" class="user-transcript-live">Speak naturally…</div>
-      </div>
-
-      <!-- THINKING INDICATOR (Paired with Paper Heatmap Shader) -->
-      <div id="thinking-section" class="thinking-section hidden">
-        <div id="thinking-quote" class="thinking-quote"></div>
-        <div class="thinking-sub">Processing with Paper Heatmap telemetry</div>
-      </div>
-
-      <!-- ANSWER + VISUAL RECON + RICH EMBEDS -->
-      <div id="answer-section" class="answer-section hidden">
-        <div id="spoken-caption" class="spoken-caption hidden"></div>
-
-        <div id="notif-sent-pill" class="notif-sent-pill hidden">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
-            <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
-          </svg>
-          <span>Desktop notification sent</span>
-        </div>
-
-        <div id="answer-text" class="answer-text"></div>
-
-        <!-- 3-Column Image Grid -->
-        <div id="image-grid-wrap" class="image-grid-wrap hidden">
-          <div id="image-grid" class="image-grid"></div>
-          <div class="action-chips">
-            <button id="chip-save-top" class="a-chip">Save</button>
-            <button id="chip-open-src" class="a-chip">Open source</button>
-            <button id="chip-more-like" class="a-chip">More like this</button>
+      <!-- Foreground UI Layer -->
+      <div class="bubble-content">
+        <!-- Minimal Header -->
+        <header class="bubble-header" data-tauri-drag-region>
+          <div class="status-cluster" data-tauri-drag-region>
+            <span id="status-dot" class="status-dot"></span>
+            <span id="status-text" class="status-text">Jarvis</span>
           </div>
-        </div>
 
-        <!-- Rich Link Preview & YouTube / Spotify Embeds -->
-        <div id="embeds-stack" class="embeds-stack hidden"></div>
+          <div class="header-right">
+            <span id="header-hint" class="header-hint">Hej Jarvis · Right Shift</span>
+            <span id="esc-hint" class="esc-hint hidden">esc esc</span>
 
-        <!-- Live Screen Capture Card -->
-        <div id="screen-card" class="screen-card hidden">
-          <img id="screen-card-img" src="" alt="Workspace Screen" />
-        </div>
-
-        <!-- Local Files Found -->
-        <div id="files-stack" class="files-stack hidden"></div>
-      </div>
-
-      <!-- AI VOCAL RESONANCE WAVE (Illuminates & undulates when AI speaks) -->
-      <div id="ai-wave-wrap" class="ai-wave-wrap hidden">
-        <canvas id="ai-wave-canvas" class="ai-wave-canvas" width="720" height="44"></canvas>
-      </div>
-
-      <!-- INLINE VOICE COMMANDS SHEET (Read-only cheat-sheet + click to test) -->
-      <div id="drawer-commands" class="inline-drawer hidden">
-        <div class="drawer-head">
-          <span>VOICE COMMANDS</span>
-          <div class="drawer-right">
-            <span id="activation-summary" class="mini-meta">Hej Jarvis · Hold Right Shift</span>
-            <button id="btn-close-commands" class="h-btn">Close</button>
+            <div class="header-controls">
+              <button id="btn-mic-toggle" class="ghost-btn" title="Listen now (Hold Right Shift or say Hej)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                  <line x1="12" y1="19" x2="12" y2="23"/>
+                  <line x1="8" y1="23" x2="16" y2="23"/>
+                </svg>
+              </button>
+              <button id="btn-attach-screen" class="ghost-btn" title="Attach screen capture">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="3" width="20" height="14" rx="2"/>
+                  <line x1="8" y1="21" x2="16" y2="21"/>
+                  <line x1="12" y1="17" x2="12" y2="21"/>
+                </svg>
+              </button>
+              <button id="btn-commands" class="ghost-btn" title="Voice Commands (Cmd+K)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="8" y1="6" x2="21" y2="6"/>
+                  <line x1="8" y1="12" x2="21" y2="12"/>
+                  <line x1="8" y1="18" x2="21" y2="18"/>
+                  <line x1="3" y1="6" x2="3.01" y2="6"/>
+                  <line x1="3" y1="12" x2="3.01" y2="12"/>
+                  <line x1="3" y1="18" x2="3.01" y2="18"/>
+                </svg>
+              </button>
+              <button id="btn-settings" class="ghost-btn" title="Settings · Assistant Name &amp; Gemini Key (Cmd+,)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="3"/>
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                </svg>
+              </button>
+              <button id="btn-stop" class="ghost-btn danger hidden" title="Stop (Esc x 2)">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="5" y="5" width="14" height="14" rx="2"/>
+                </svg>
+              </button>
+              <button id="btn-retract" class="ghost-btn" title="Dismiss upward">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="18 15 12 9 6 15"/>
+                </svg>
+              </button>
+            </div>
           </div>
-        </div>
-        <div id="cmd-catalog-list" class="cmd-catalog-list"></div>
-      </div>
+        </header>
 
-      <!-- INLINE SETTINGS SHEET (Rename Assistant, Wake Word, Right Shift PTT, Gemini Key) -->
-      <div id="drawer-settings" class="inline-drawer hidden">
-        <div class="drawer-head">
-          <span>ASSISTANT &amp; GEMINI SETTINGS</span>
-          <button id="btn-close-settings" class="h-btn">Close</button>
+        <!-- Subtle Inline Notice -->
+        <div id="bubble-toast" class="bubble-toast hidden">
+          <span id="toast-msg"></span>
         </div>
-        <form id="settings-form" class="settings-form">
-          <div class="field-row-2">
+
+        <!-- USER VOICE WAVEFORM (Live FFT Organic Ribbons while talking) -->
+        <div id="user-voice-section" class="user-voice-section hidden">
+          <canvas id="user-wave-canvas" class="wave-canvas" width="720" height="96"></canvas>
+          <div id="user-transcript-live" class="user-transcript-live">Speak naturally...</div>
+        </div>
+
+        <!-- THINKING INDICATOR (Paired with Paper Heatmap Diamond Shader) -->
+        <div id="thinking-section" class="thinking-section hidden">
+          <div id="thinking-quote" class="thinking-quote"></div>
+          <div class="thinking-sub">Processing request</div>
+        </div>
+
+        <!-- ANSWER + VISUAL RECON + RICH EMBEDS -->
+        <div id="answer-section" class="answer-section hidden">
+          <div id="spoken-caption" class="spoken-caption hidden"></div>
+
+          <div id="notif-sent-pill" class="notif-sent-pill hidden">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+            </svg>
+            <span>Desktop notification sent</span>
+          </div>
+
+          <div id="answer-text" class="answer-text"></div>
+
+          <!-- 3-Column Image Grid -->
+          <div id="image-grid-wrap" class="image-grid-wrap hidden">
+            <div id="image-grid" class="image-grid"></div>
+            <div class="action-chips">
+              <button id="chip-save-top" class="a-chip">Save</button>
+              <button id="chip-open-src" class="a-chip">Open source</button>
+              <button id="chip-more-like" class="a-chip">More like this</button>
+            </div>
+          </div>
+
+          <!-- Rich Link Preview & YouTube / Spotify Embeds -->
+          <div id="embeds-stack" class="embeds-stack hidden"></div>
+
+          <!-- Live Screen Capture Card -->
+          <div id="screen-card" class="screen-card hidden">
+            <img id="screen-card-img" src="" alt="Workspace Screen" />
+          </div>
+
+          <!-- Local Files Found -->
+          <div id="files-stack" class="files-stack hidden"></div>
+        </div>
+
+        <!-- AI VOCAL RESONANCE WAVE (Illuminates & undulates when AI speaks) -->
+        <div id="ai-wave-wrap" class="ai-wave-wrap hidden">
+          <canvas id="ai-wave-canvas" class="ai-wave-canvas" width="720" height="48"></canvas>
+        </div>
+
+        <!-- INLINE VOICE COMMANDS SHEET -->
+        <div id="drawer-commands" class="inline-drawer hidden">
+          <div class="drawer-head">
+            <span>VOICE COMMANDS</span>
+            <div class="drawer-right">
+              <span id="activation-summary" class="mini-meta">Hej Jarvis · Hold Right Shift</span>
+              <button id="btn-close-commands" class="a-chip">Close</button>
+            </div>
+          </div>
+          <div id="cmd-catalog-list" class="cmd-catalog-list"></div>
+        </div>
+
+        <!-- INLINE SETTINGS SHEET -->
+        <div id="drawer-settings" class="inline-drawer hidden">
+          <div class="drawer-head">
+            <span>ASSISTANT &amp; GEMINI SETTINGS</span>
+            <button id="btn-close-settings" class="a-chip">Close</button>
+          </div>
+          <form id="settings-form" class="settings-form">
+            <div class="field-row-2">
+              <label class="field">
+                <span>Assistant Name ("Hej &lt;name&gt;")</span>
+                <input id="set-assistant-name" type="text" placeholder="Jarvis" />
+              </label>
+              <label class="field">
+                <span>Hold-to-Talk Key</span>
+                <select id="set-ptt-key">
+                  <option value="right_shift">Right Shift (Hold)</option>
+                  <option value="right_alt">Right Alt / Option (Hold)</option>
+                  <option value="right_meta">Right Cmd / Ctrl (Hold)</option>
+                  <option value="disabled">Disabled</option>
+                </select>
+              </label>
+            </div>
+
             <label class="field">
-              <span>Assistant Name ("Hej &lt;name&gt;")</span>
-              <input id="set-assistant-name" type="text" placeholder="Jarvis" />
+              <span>Gemini API Key</span>
+              <input id="set-apikey" type="password" placeholder="AIza... or AQ..." />
             </label>
-            <label class="field">
-              <span>Hold-to-Talk Key</span>
-              <select id="set-ptt-key">
-                <option value="right_shift">Right Shift (Hold)</option>
-                <option value="right_alt">Right Alt / Option (Hold)</option>
-                <option value="right_meta">Right Cmd / Ctrl (Hold)</option>
-                <option value="disabled">Disabled</option>
-              </select>
-            </label>
-          </div>
 
-          <label class="field">
-            <span>Gemini API Key</span>
-            <input id="set-apikey" type="password" placeholder="AIza..." />
-          </label>
+            <div class="field-row-2">
+              <label class="field">
+                <span>Gemini Model</span>
+                <input id="set-model" type="text" placeholder="gemini-3.5-flash-lite" />
+              </label>
+              <label class="field">
+                <span>Auto-Retract Delay</span>
+                <select id="set-retract-secs">
+                  <option value="4">4 seconds</option>
+                  <option value="5">5 seconds</option>
+                  <option value="8">8 seconds</option>
+                  <option value="12">12 seconds</option>
+                  <option value="0">Manual (Esc / Up arrow)</option>
+                </select>
+              </label>
+            </div>
 
-          <div class="field-row-2">
-            <label class="field">
-              <span>Gemini Model</span>
-              <input id="set-model" type="text" placeholder="gemini-2.5-flash" />
-            </label>
-            <label class="field">
-              <span>Auto-Retract Delay</span>
-              <select id="set-retract-secs">
-                <option value="4">4 seconds</option>
-                <option value="5">5 seconds</option>
-                <option value="8">8 seconds</option>
-                <option value="12">12 seconds</option>
-                <option value="0">Manual (Esc / Up arrow)</option>
-              </select>
-            </label>
-          </div>
+            <div class="checks-grid">
+              <label class="chk"><input id="set-wake-on" type="checkbox" checked /><span>Wake word ("Hej &lt;name&gt;")</span></label>
+              <label class="chk"><input id="set-voice-on" type="checkbox" checked /><span>Spoken voice output</span></label>
+              <label class="chk"><input id="set-img-notif" type="checkbox" checked /><span>Image reply notification</span></label>
+              <label class="chk"><input id="set-aot" type="checkbox" checked /><span>Always on top</span></label>
+            </div>
+            <button type="submit" class="primary-pill-btn">Save Settings</button>
+          </form>
+        </div>
 
-          <div class="checks-grid">
-            <label class="chk"><input id="set-wake-on" type="checkbox" checked /><span>Wake word ("Hej &lt;name&gt;")</span></label>
-            <label class="chk"><input id="set-voice-on" type="checkbox" checked /><span>Spoken voice output</span></label>
-            <label class="chk"><input id="set-img-notif" type="checkbox" checked /><span>Image reply notification</span></label>
-            <label class="chk"><input id="set-aot" type="checkbox" checked /><span>Always on top</span></label>
-          </div>
-          <button type="submit" class="primary-pill-btn">Save Settings</button>
-        </form>
-      </div>
+        <!-- Subtle Setup Prompt if Gemini key is empty -->
+        <div id="gemini-setup-strip" class="gemini-setup-strip hidden">
+          <span>Add Gemini API key for full voice intelligence</span>
+          <button id="btn-quick-gemini" type="button" class="setup-link-btn">Configure</button>
+        </div>
 
-      <!-- Subtle Setup Prompt if Gemini key is empty -->
-      <div id="gemini-setup-strip" class="gemini-setup-strip hidden">
-        <span>Add Gemini API key for full voice intelligence</span>
-        <button id="btn-quick-gemini" type="button" class="setup-link-btn">Configure</button>
-      </div>
-
-      <!-- Auto-Retract Hairline Progress Bar -->
-      <div id="retract-bar-track" class="retract-bar-track hidden">
-        <div id="retract-bar-fill" class="retract-bar-fill"></div>
+        <!-- Auto-Retract Hairline Progress Bar -->
+        <div id="retract-bar-track" class="retract-bar-track hidden">
+          <div id="retract-bar-fill" class="retract-bar-fill"></div>
+        </div>
       </div>
     </section>
   </div>
@@ -234,7 +245,7 @@
     <div class="lightbox-card">
       <div class="lb-top">
         <span id="lb-title" class="lb-title">Visual Preview</span>
-        <button id="lb-close" class="h-btn">Close</button>
+        <button id="lb-close" class="a-chip">Close</button>
       </div>
       <div class="lb-stage">
         <img id="lb-img" src="" alt="Full Resolution Visual" />

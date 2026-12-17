@@ -695,6 +695,19 @@ fn is_fast_local_command(raw: &str, lower: &str) -> bool {
     false
 }
 
+fn normalize_gemini_model(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed == "gemini-2.5-flash"
+        || trimmed == "gemini-2.0-flash"
+        || trimmed.starts_with("gemini-1.5-")
+    {
+        "gemini-3.5-flash-lite".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn resolve_active_llm(settings: &JarvisSettings) -> Option<(String, String, String)> {
     let explicit_key = settings.api_key.trim().to_string();
     match settings.provider.as_str() {
@@ -704,11 +717,7 @@ fn resolve_active_llm(settings: &JarvisSettings) -> Option<(String, String, Stri
             } else {
                 std::env::var("GEMINI_API_KEY").ok()?
             };
-            let model = if settings.model.trim().is_empty() {
-                "gemini-2.5-flash".to_string()
-            } else {
-                settings.model.trim().to_string()
-            };
+            let model = normalize_gemini_model(&settings.model);
             Some(("gemini".into(), key, model))
         }
         "openai" => {
@@ -834,6 +843,97 @@ Guidelines:
     )
 }
 
+async fn post_gemini_with_fallback(
+    client: &reqwest::Client,
+    api_key: &str,
+    primary_model: &str,
+    system_prompt: &str,
+    contents: &[Value],
+    json_mode: bool,
+    err_prefix: &str,
+) -> Result<String, String> {
+    let fallbacks = [
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-3-flash-preview",
+    ];
+    let mut candidates = vec![normalize_gemini_model(primary_model)];
+    for f in fallbacks {
+        if !candidates.iter().any(|c| c == f) {
+            candidates.push(f.to_string());
+        }
+    }
+
+    let mut last_err = format!("{} failed", err_prefix);
+    for m in &candidates {
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
+            m, api_key
+        );
+        let mut gen_cfg = json!({ "temperature": 0.3 });
+        if json_mode {
+            gen_cfg["responseMimeType"] = json!("application/json");
+        }
+        let use_thinking_zero = m.starts_with("gemini-2.5");
+        if use_thinking_zero {
+            gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+        }
+
+        let body = json!({
+            "system_instruction": { "parts": [{ "text": system_prompt }] },
+            "contents": contents,
+            "generationConfig": gen_cfg
+        });
+        let mut resp = client.post(&url).json(&body).send().await.map_err(|e| e.to_string())?;
+        if resp.status().as_u16() == 400 && use_thinking_zero {
+            let mut fallback_cfg = json!({ "temperature": 0.3 });
+            if json_mode {
+                fallback_cfg["responseMimeType"] = json!("application/json");
+            }
+            let fallback_body = json!({
+                "system_instruction": { "parts": [{ "text": system_prompt }] },
+                "contents": contents,
+                "generationConfig": fallback_cfg
+            });
+            resp = client
+                .post(&url)
+                .json(&fallback_body)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+
+        let status = resp.status();
+        if status.is_success() {
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if let Some(txt) = val
+                .get("candidates")
+                .and_then(|c| c.get(0))
+                .and_then(|c| c.get("content"))
+                .and_then(|c| c.get("parts"))
+                .and_then(|p| p.get(0))
+                .and_then(|p| p.get("text"))
+                .and_then(|t| t.as_str())
+            {
+                return Ok(txt.to_string());
+            }
+            last_err = format!("Empty {} response", err_prefix);
+            continue;
+        }
+
+        let code = status.as_u16();
+        let detail = resp.text().await.unwrap_or_default();
+        let snippet: String = detail.chars().take(120).collect();
+        last_err = format!("{} HTTP {} ({})", err_prefix, status, snippet);
+        if code == 404 || code == 503 {
+            continue;
+        }
+        return Err(last_err);
+    }
+
+    Err(last_err)
+}
+
 async fn call_gemini_audio(
     client: &reqwest::Client,
     api_key: &str,
@@ -843,10 +943,6 @@ async fn call_gemini_audio(
     history: &[ChatHistoryEntry],
     screen_data_url: Option<&str>,
 ) -> Result<String, String> {
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        model, api_key
-    );
     let mut contents: Vec<Value> = history
         .iter()
         .map(|h| {
@@ -876,44 +972,16 @@ async fn call_gemini_audio(
     }
     contents.push(json!({ "role": "user", "parts": parts }));
 
-    let mut gen_cfg = json!({ "temperature": 0.3, "responseMimeType": "application/json" });
-    let use_thinking_zero = model.starts_with("gemini-2.5-flash");
-    if use_thinking_zero {
-        gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
-    }
-
-    let body = json!({
-        "system_instruction": { "parts": [{ "text": system_prompt }] },
-        "contents": contents,
-        "generationConfig": gen_cfg
-    });
-    let mut resp = client.post(&url).json(&body).send().await.map_err(|e| e.to_string())?;
-    if resp.status().as_u16() == 400 && use_thinking_zero {
-        let fallback_body = json!({
-            "system_instruction": { "parts": [{ "text": system_prompt }] },
-            "contents": contents,
-            "generationConfig": { "temperature": 0.3, "responseMimeType": "application/json" }
-        });
-        resp = client
-            .post(&url)
-            .json(&fallback_body)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    if !resp.status().is_success() {
-        return Err(format!("Gemini audio HTTP {}", resp.status()));
-    }
-    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-    val.get("candidates")
-        .and_then(|c| c.get(0))
-        .and_then(|c| c.get("content"))
-        .and_then(|c| c.get("parts"))
-        .and_then(|p| p.get(0))
-        .and_then(|p| p.get("text"))
-        .and_then(|t| t.as_str())
-        .map(|s| s.to_string())
-        .ok_or_else(|| "Empty Gemini audio response".into())
+    post_gemini_with_fallback(
+        client,
+        api_key,
+        model,
+        system_prompt,
+        &contents,
+        true,
+        "Gemini audio",
+    )
+    .await
 }
 
 async fn run_llm_agent_turn(
@@ -1195,10 +1263,6 @@ async fn call_llm_provider(
 ) -> Result<String, String> {
     match provider {
         "gemini" => {
-            let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-                model, api_key
-            );
             let mut contents: Vec<Value> = history
                 .iter()
                 .map(|h| {
@@ -1220,51 +1284,16 @@ async fn call_llm_provider(
             }
             contents.push(json!({ "role": "user", "parts": parts }));
 
-            let mut gen_cfg = json!({ "temperature": 0.3 });
-            if json_mode {
-                gen_cfg["responseMimeType"] = json!("application/json");
-            }
-            let use_thinking_zero = model.starts_with("gemini-2.5-flash");
-            if use_thinking_zero {
-                gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
-            }
-
-            let body = json!({
-                "system_instruction": { "parts": [{ "text": system_prompt }] },
-                "contents": contents,
-                "generationConfig": gen_cfg
-            });
-            let mut resp = client.post(&url).json(&body).send().await.map_err(|e| e.to_string())?;
-            if resp.status().as_u16() == 400 && use_thinking_zero {
-                let mut fallback_cfg = json!({ "temperature": 0.3 });
-                if json_mode {
-                    fallback_cfg["responseMimeType"] = json!("application/json");
-                }
-                let fallback_body = json!({
-                    "system_instruction": { "parts": [{ "text": system_prompt }] },
-                    "contents": contents,
-                    "generationConfig": fallback_cfg
-                });
-                resp = client
-                    .post(&url)
-                    .json(&fallback_body)
-                    .send()
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
-            if !resp.status().is_success() {
-                return Err(format!("Gemini HTTP {}", resp.status()));
-            }
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            val.get("candidates")
-                .and_then(|c| c.get(0))
-                .and_then(|c| c.get("content"))
-                .and_then(|c| c.get("parts"))
-                .and_then(|p| p.get(0))
-                .and_then(|p| p.get("text"))
-                .and_then(|t| t.as_str())
-                .map(|s| s.to_string())
-                .ok_or_else(|| "Empty Gemini response".into())
+            post_gemini_with_fallback(
+                client,
+                api_key,
+                model,
+                system_prompt,
+                &contents,
+                json_mode,
+                "Gemini",
+            )
+            .await
         }
         "openai" => {
             let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_prompt })];
